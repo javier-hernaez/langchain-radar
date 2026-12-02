@@ -1,0 +1,23 @@
+version: 2
+
+# Pull requests semanales contra develop. Con 7 días de espera no entra una versión recién
+# publicada, que es cuando más probable es que la retiren por rota o comprometida.
+updates:
+  - package-ecosystem: pip
+    directory: /
+    target-branch: develop
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: docker
+    directory: /docker
+    target-branch: develop
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
