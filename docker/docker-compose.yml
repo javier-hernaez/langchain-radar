@@ -3,7 +3,7 @@ services:
   # Vector Store (Qdrant)
   # -------------------------------------------------------------
   qdrant:
-    image: qdrant/qdrant:v1.12.6 # Query API (prefetch + RRF) requiere >= 1.10
+    image: qdrant/qdrant:v1.20.2 # misma versión menor que qdrant-client; la Query API (prefetch + RRF) pide >= 1.10
     container_name: radar-qdrant
     restart: unless-stopped
     ports:

@@ -24,8 +24,11 @@ COPY src/ ./src/
 # El subcomando `eval` del CLI reutiliza tests/evaluation
 COPY tests/ ./tests/
 
-# Ejecutar sin privilegios de root
-RUN useradd --create-home --uid 10001 radar && chown -R radar:radar /app
+# Ejecutar sin privilegios de root. La carpeta de modelos se crea aquí, ya con su dueño: si no existe,
+# Docker crea el volumen model_cache como root y el worker no puede descargar los modelos.
+RUN useradd --create-home --uid 10001 radar \
+    && mkdir -p /home/radar/.cache/fastembed \
+    && chown -R radar:radar /app /home/radar
 USER radar
 
 # Por defecto arranca el consumidor de Redis Streams
