@@ -1,0 +1,94 @@
+# LangChain Radar
+
+Buscador sobre el código y la documentación de LangChain que se mantiene al día solo. Cada vez que se
+fusiona un PR en el repositorio de LangChain, un webhook avisa, se descargan los ficheros cambiados, se
+trocean y se indexan. Así las búsquedas devuelven el código de hoy, no el de la fecha de corte de un
+modelo.
+
+## Cómo funciona
+
+1. **Entrada.** `POST /api/v1/webhook` recibe el aviso de GitHub, comprueba la firma HMAC, descarta los
+   repetidos (Redis, `SETNX` con 24 h de caducidad) y lo deja en una cola de Redis Streams. También
+   hay un `backfill` que recorre los PR antiguos.
+2. **Worker.** Lee la cola, pide a la API de GitHub los ficheros del PR tal como quedaron en el commit
+   de merge y guarda el JSON original en MinIO. Los mensajes que se quedan a medias se recuperan con
+   `XAUTOCLAIM`; los que fallan varias veces van a `<stream>_dlq`.
+3. **Troceado.** El Python se parte por el árbol sintáctico: cada clase queda como un fragmento «padre»
+   con su esqueleto y cada método como «hijo» enlazado a ella. Los `.mdx` de la documentación se parten
+   por secciones y los diffs por bloques. Antes de indexar se quitan los secretos que encajen con las
+   firmas de Gitleaks, y cada fichero se asocia a su import público
+   (`from langchain_core.language_models import BaseChatModel`).
+4. **Almacenamiento.** Los fragmentos limpios van a tablas Delta Lake y de ahí a Qdrant, con un vector
+   denso (`bge-small-en-v1.5`) y otro disperso (BM25). Reindexar crea una colección nueva y cambia el
+   alias al terminar, sin cortar las búsquedas.
+5. **Búsqueda.** `POST /api/v1/search` combina los dos vectores, reordena los resultados con
+   `bge-reranker-base` y añade el contexto del fragmento padre. Todo corre en CPU con FastEmbed.
+
+## Estructura
+
+```text
+config/           ajustes tipados, leídos de .env
+docker/           MinIO, Qdrant, Redis y la imagen del worker
+src/domain/       modelos y puertos (interfaces de almacenamiento, cola, vectores)
+src/application/  casos de uso y troceadores
+src/infrastructure/  adaptadores: MinIO, Delta, Qdrant, Redis, GitHub, FastEmbed
+src/interfaces/   API (FastAPI), CLI y cliente de Python
+tests/            pruebas unitarias y evaluación de la búsqueda
+```
+
+## Puesta en marcha
+
+Necesita Python 3.12 y Docker para los servicios.
+
+```bash
+uv venv
+uv pip install -e ".[dev,embeddings]"
+cp .env.example .env
+docker compose -f docker/docker-compose.yml up -d     # Qdrant :6333, MinIO :9001, Redis :6379
+```
+
+Las credenciales de MinIO del compose son las de desarrollo; cámbialas antes de exponerlo. Con
+`APP_ENV=production` la aplicación no arranca si `SECRET_KEY` es la de ejemplo o tiene menos de 32
+caracteres, ni si falta `GITHUB_WEBHOOK_SECRET`. El worker necesita `GITHUB_TOKEN`.
+
+```bash
+uv run python -m src.interfaces.cli.manage serve --port 8000   # API, documentación en /docs
+uv run python -m src.interfaces.cli.manage worker              # procesa la cola
+uv run python -m src.interfaces.cli.manage backfill --max-prs 50
+uv run python -m src.interfaces.cli.manage reindex             # colección nueva y cambio de alias
+uv run python -m src.interfaces.cli.manage status              # sincronización y puntos de control
+uv run python -m src.interfaces.cli.manage eval                # Recall@5, MRR y NDCG
+```
+
+## API
+
+| Método | Ruta | Qué hace |
+| --- | --- | --- |
+| `POST` | `/api/v1/search` | Búsqueda híbrida con reordenación y contexto del padre |
+| `POST` | `/api/v1/webhook` | Recibe los avisos de GitHub |
+| `GET` | `/api/v1/health` | Comprueba que la API responde |
+| `GET` | `/api/v1/status/sync` | Última sincronización y colección activa |
+| `POST` | `/api/v1/admin/reindex` | Reindexa sin cortar el servicio |
+| `GET` | `/metrics` | Métricas de Prometheus |
+
+Desde Python:
+
+```python
+from src.interfaces.client import RadarClient
+
+with RadarClient(base_url="http://localhost:8000") as client:
+    for hit in client.search("how to bind tools to chat model", limit=5).results:
+        print(f"{hit.rerank_score:.3f} {hit.canonical_import}")
+```
+
+También hay `AsyncRadarClient` con los mismos métodos.
+
+## Pruebas
+
+```bash
+uv run ruff check . && uv run ruff format --check .
+uv run mypy src tests
+uv run pytest --cov=src
+```
+
+Las pruebas usan clientes en memoria, así que no necesitan Docker.

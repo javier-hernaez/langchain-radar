@@ -29,19 +29,25 @@ class VectorRepository(Protocol):
     async def search_hybrid(
         self,
         collection_name: str,
-        dense_vector: list[float],
+        dense_vector: list[float] | None,
         sparse_indices: list[int] | None = None,
         sparse_values: list[float] | None = None,
         limit: int = 25,
         filters: SearchFilters | None = None,
     ) -> list[SearchResultItem]:
-        """Ejecuta búsqueda híbrida (Dense + Sparse) fusionada con RRF en Qdrant."""
+        """Búsqueda híbrida (Dense + Sparse con RRF), solo densa o solo dispersa según los vectores."""
         ...
 
     async def get_chunk_by_id(
         self, collection_name: str, chunk_id: UUID
     ) -> SearchResultItem | None:
         """Recupera un chunk específico por su ID."""
+        ...
+
+    async def get_chunks_by_ids(
+        self, collection_name: str, chunk_ids: list[UUID]
+    ) -> dict[UUID, SearchResultItem]:
+        """Recupera un lote de chunks específicos por sus IDs en una única operación."""
         ...
 
     async def switch_alias(
