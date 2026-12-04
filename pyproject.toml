@@ -11,6 +11,8 @@ dependencies = [
     "pydantic>=2.7.0",
     "pydantic-settings>=2.2.0",
     "fastapi>=0.111.0",
+    # La 1.46.0 (4-dic-2026) cambió get_logger() y rompe la telemetría propia de FastAPI
+    "opentelemetry-api<1.46",
     "uvicorn[standard]>=0.30.0",
     "httpx>=0.27.0",
     "redis>=5.0.0",
