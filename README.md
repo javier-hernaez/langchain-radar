@@ -19,8 +19,7 @@ modelo.
    firmas de Gitleaks, y cada fichero se asocia a su import público
    (`from langchain_core.language_models import BaseChatModel`).
 4. **Almacenamiento.** Los fragmentos limpios van a tablas Delta Lake y de ahí a Qdrant, con un vector
-   denso (`bge-small-en-v1.5`) y otro disperso (BM25). Reindexar crea una colección nueva y cambia el
-   alias al terminar, sin cortar las búsquedas.
+   denso (`bge-small-en-v1.5`) y otro disperso (BM25).
 5. **Búsqueda.** `POST /api/v1/search` combina los dos vectores, reordena los resultados con
    `bge-reranker-base` y añade el contexto del fragmento padre. Todo corre en CPU con FastEmbed.
 
@@ -55,7 +54,7 @@ caracteres, ni si falta `GITHUB_WEBHOOK_SECRET`. El worker necesita `GITHUB_TOKE
 uv run python -m src.interfaces.cli.manage serve --port 8000   # API, documentación en /docs
 uv run python -m src.interfaces.cli.manage worker              # procesa la cola
 uv run python -m src.interfaces.cli.manage backfill --max-prs 50
-uv run python -m src.interfaces.cli.manage reindex             # colección nueva y cambio de alias
+uv run python -m src.interfaces.cli.manage reindex             # recalcula los vectores
 uv run python -m src.interfaces.cli.manage status              # sincronización y puntos de control
 uv run python -m src.interfaces.cli.manage eval                # Recall@5, MRR y NDCG
 ```
@@ -67,8 +66,8 @@ uv run python -m src.interfaces.cli.manage eval                # Recall@5, MRR y
 | `POST` | `/api/v1/search` | Búsqueda híbrida con reordenación y contexto del padre |
 | `POST` | `/api/v1/webhook` | Recibe los avisos de GitHub |
 | `GET` | `/api/v1/health` | Comprueba que la API responde |
-| `GET` | `/api/v1/status/sync` | Última sincronización y colección activa |
-| `POST` | `/api/v1/admin/reindex` | Reindexa sin cortar el servicio |
+| `GET` | `/api/v1/status/sync` | Última sincronización, colección activa y avance de la reindexación |
+| `POST` | `/api/v1/admin/reindex` | Reindexa en segundo plano sin cortar el servicio |
 | `GET` | `/metrics` | Métricas de Prometheus |
 
 Desde Python:
@@ -82,6 +81,19 @@ with RadarClient(base_url="http://localhost:8000") as client:
 ```
 
 También hay `AsyncRadarClient` con los mismos métodos.
+
+## Reindexar
+
+Hace falta al cambiar de modelo de embeddings. `manage reindex` lee los fragmentos que ya están en Qdrant,
+calcula sus vectores con el modelo configurado en una colección nueva y, cuando está completa, apunta a
+ella el alias. Mientras tanto se sigue buscando en la anterior, y lo que indexe el worker a mitad también
+se copia. Si algo falla, el alias no se toca. Con `--no-swap` la colección nueva se queda preparada sin
+ponerse en servicio.
+
+Al cambiar de modelo hay que reiniciar la API y el worker con la misma configuración, porque las consultas
+se calculan con el suyo. La colección anterior se conserva para poder volver atrás; bórrala cuando no la
+necesites. La primera vez no queda ninguna, porque Qdrant no deja que un alias se llame igual que una
+colección.
 
 ## Pruebas
 

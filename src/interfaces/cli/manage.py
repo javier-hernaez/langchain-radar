@@ -9,6 +9,7 @@ from typing import Any
 from config.settings import get_settings
 from src.application.use_cases.backfill import BackfillRequest, BackfillUseCase
 from src.application.use_cases.ingest_event import IngestEventUseCase
+from src.application.use_cases.reindex import ReindexUseCase
 from src.infrastructure.embeddings.bge_m3_local import FastembedEmbeddingAdapter
 from src.infrastructure.github.graphql_client import GitHubGraphQLClient
 from src.infrastructure.github.rest_client import GitHubRestClient
@@ -170,27 +171,33 @@ async def _handle_message(
 
 
 async def run_reindex(args: argparse.Namespace) -> None:
-    """Ejecuta una reindexación Blue/Green creando una colección staging."""
+    """Recalcula los vectores de todo el índice en una colección nueva y cambia el alias al acabar."""
     settings = get_settings()
     tag = args.version_tag or datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
     staging_collection = f"{settings.qdrant_collection_prefix}_{tag}"
-    vector_repo = QdrantVectorAdapter(settings=settings)
+    embedder = FastembedEmbeddingAdapter(settings=settings)
+    vector_repo = QdrantVectorAdapter(settings=settings, dimension=embedder.dimension)
 
-    logger.info("Creando colección staging: %s", staging_collection)
-    await vector_repo.ensure_collection(staging_collection)
-
-    if args.swap_alias:
+    logger.info("Reindexando en '%s'...", staging_collection)
+    summary = await ReindexUseCase(vector_repo, embedder).execute(
+        active=settings.qdrant_collection_active,
+        new_collection=staging_collection,
+        batch_size=settings.embedding_batch_size,
+        swap=args.swap_alias,
+    )
+    logger.info(
+        "%d fragmentos reindexados en %.1f segundos",
+        summary.chunks_copied,
+        summary.duration_seconds,
+    )
+    if summary.swapped:
         logger.info(
-            "Conmutando alias '%s' hacia '%s'...",
+            "'%s' apunta ahora a '%s' (antes, '%s')",
             settings.qdrant_collection_active,
-            staging_collection,
+            summary.new_collection,
+            summary.previous_collection,
         )
-        await vector_repo.switch_alias(
-            alias_name=settings.qdrant_collection_active,
-            target_collection=staging_collection,
-            old_collection=None,
-        )
-        logger.info("Conmutación Blue/Green de alias completada.")
+
 
 
 async def run_eval(args: argparse.Namespace) -> None:
@@ -283,7 +290,7 @@ def main() -> None:
 
     # Subcomando: reindex
     reindex_parser = subparsers.add_parser(
-        "reindex", help="Crear colección staging y conmutar alias Blue/Green"
+        "reindex", help="Recalcular los vectores en una colección nueva y cambiar el alias"
     )
     reindex_parser.add_argument(
         "--version-tag", default=None, help="Tag de versión para la colección staging"
@@ -292,7 +299,7 @@ def main() -> None:
         "--no-swap",
         dest="swap_alias",
         action="store_false",
-        help="No conmutar el alias tras crear la colección",
+        help="Preparar la colección nueva sin ponerla en servicio",
     )
 
     # Subcomando: eval

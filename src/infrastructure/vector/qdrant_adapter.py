@@ -8,7 +8,7 @@ from qdrant_client.http.exceptions import UnexpectedResponse
 
 from config.settings import Settings, get_settings
 from src.domain.exceptions import VectorStoreError
-from src.domain.models.chunk import CodeChunk, DocChunk
+from src.domain.models.chunk import ChunkMetadata, CodeChunk, DocChunk
 from src.domain.models.search import SearchFilters, SearchResultItem
 from src.domain.ports.vector_store import VectorRepository
 
@@ -342,7 +342,14 @@ class QdrantVectorAdapter(VectorRepository):
     async def switch_alias(
         self, alias_name: str, target_collection: str, old_collection: str | None = None
     ) -> None:
-        """Cambio atómico de alias de colección para migraciones Blue/Green con zero-downtime."""
+        """Cambio atómico de alias de colección para migraciones Blue/Green con zero-downtime.
+
+        La primera vez el nombre del alias lo ocupa una colección de verdad (la que crea el backfill) y
+        Qdrant no admite las dos cosas: hay que borrarla antes. Es el único caso con un corte, de
+        milisegundos.
+        """
+        if await self.resolve_collection(alias_name) == alias_name:
+            await asyncio.to_thread(self._client.delete_collection, alias_name)
         operations: list[models.AliasOperations] = []
         if old_collection:
             operations.append(
@@ -368,4 +375,96 @@ class QdrantVectorAdapter(VectorRepository):
             raise VectorStoreError(
                 f"Error inesperado al cambiar alias en Qdrant: {e}",
                 {"alias": alias_name, "target": target_collection},
+            ) from e
+
+    async def resolve_collection(self, name: str) -> str | None:
+        """Colección real que hay detrás de un nombre o alias, o None si no existe."""
+        try:
+            return await asyncio.to_thread(self._resolve_collection_sync, name)
+        except Exception as e:
+            raise VectorStoreError(
+                f"Error al consultar la colección '{name}' en Qdrant: {e}",
+                {"collection_name": name},
+            ) from e
+
+    def _resolve_collection_sync(self, name: str) -> str | None:
+        for alias in self._client.get_aliases().aliases:
+            if alias.alias_name == name:
+                return alias.collection_name
+        return name if self._client.collection_exists(name) else None
+
+    def _scroll_all(
+        self,
+        collection_name: str,
+        scroll_filter: models.Filter | None = None,
+        with_payload: bool | list[str] = True,
+    ) -> list[models.Record]:
+        """Recorre todos los puntos que cumplen un filtro, página a página."""
+        records: list[models.Record] = []
+        offset: Any = None
+        while True:
+            page, offset = self._client.scroll(
+                collection_name=collection_name,
+                scroll_filter=scroll_filter,
+                limit=512,
+                offset=offset,
+                with_payload=with_payload,
+            )
+            records.extend(page)
+            if offset is None:
+                return records
+
+    async def list_chunk_ids(self, collection_name: str) -> set[str]:
+        """Identificadores de todos los fragmentos de una colección."""
+        try:
+            records = await asyncio.to_thread(self._scroll_all, collection_name, with_payload=False)
+        except Exception as e:
+            raise VectorStoreError(
+                f"Error al recorrer '{collection_name}' en Qdrant: {e}",
+                {"collection_name": collection_name},
+            ) from e
+        return {str(r.id) for r in records}
+
+    async def read_chunks(
+        self, collection_name: str, chunk_ids: list[str]
+    ) -> list[CodeChunk | DocChunk]:
+        """Reconstruye fragmentos completos a partir de lo guardado, para volver a indexarlos."""
+        try:
+            records = await asyncio.to_thread(
+                self._client.retrieve,
+                collection_name=collection_name,
+                ids=chunk_ids,
+                with_payload=True,
+            )
+        except Exception as e:
+            raise VectorStoreError(
+                f"Error al leer fragmentos de '{collection_name}' en Qdrant: {e}",
+                {"collection_name": collection_name, "count": len(chunk_ids)},
+            ) from e
+        return [self._payload_to_chunk(r.payload) for r in records if r.payload]
+
+    @staticmethod
+    def _payload_to_chunk(payload: dict[str, Any]) -> CodeChunk | DocChunk:
+        metadata = ChunkMetadata.model_validate(
+            {k: v for k, v in payload.items() if k in ChunkMetadata.model_fields}
+        )
+        lines = {"start_line": payload.get("start_line", 1), "end_line": payload.get("end_line", 1)}
+        if payload.get("raw_code") is None:
+            return DocChunk(content=payload["content"], metadata=metadata, **lines)
+        return CodeChunk(
+            content=payload["content"], raw_code=payload["raw_code"], metadata=metadata, **lines
+        )
+
+    async def delete_chunks(self, collection_name: str, chunk_ids: list[str]) -> None:
+        """Elimina fragmentos por su identificador."""
+        try:
+            await asyncio.to_thread(
+                self._client.delete,
+                collection_name=collection_name,
+                points_selector=models.PointIdsList(points=list(chunk_ids)),
+            )
+        except Exception as e:
+            raise VectorStoreError(
+                f"Error al eliminar fragmentos de '{collection_name}' en Qdrant: {e}",
+                {"collection_name": collection_name, "count": len(chunk_ids)},
             ) from e

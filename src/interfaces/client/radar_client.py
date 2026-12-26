@@ -87,7 +87,7 @@ class AsyncRadarClient:
     async def trigger_reindex(
         self, version_tag: str, admin_token: str | None = None
     ) -> dict[str, Any]:
-        """Dispara una re-indexación Blue/Green en Qdrant."""
+        """Lanza una reindexación; el avance se consulta con `get_sync_status`."""
         token = admin_token or self.admin_token
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         client = self._get_client()
@@ -180,7 +180,7 @@ class RadarClient:
         return resp.json()  # type: ignore[no-any-return]
 
     def trigger_reindex(self, version_tag: str, admin_token: str | None = None) -> dict[str, Any]:
-        """Dispara una re-indexación Blue/Green en Qdrant."""
+        """Lanza una reindexación; el avance se consulta con `get_sync_status`."""
         token = admin_token or self.admin_token
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         client = self._get_client()

@@ -55,3 +55,21 @@ class VectorRepository(Protocol):
     ) -> None:
         """Cambio atómico de alias de colección para migraciones Blue/Green con zero-downtime."""
         ...
+
+    async def resolve_collection(self, name: str) -> str | None:
+        """Colección real que hay detrás de un nombre o alias, o None si no existe."""
+        ...
+
+    async def list_chunk_ids(self, collection_name: str) -> set[str]:
+        """Identificadores de todos los fragmentos de una colección."""
+        ...
+
+    async def read_chunks(
+        self, collection_name: str, chunk_ids: list[str]
+    ) -> list[CodeChunk | DocChunk]:
+        """Reconstruye fragmentos completos a partir de lo guardado, para volver a indexarlos."""
+        ...
+
+    async def delete_chunks(self, collection_name: str, chunk_ids: list[str]) -> None:
+        """Elimina fragmentos por su identificador."""
+        ...

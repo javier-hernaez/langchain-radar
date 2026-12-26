@@ -48,7 +48,7 @@ def test_sync_radar_client_search_and_health() -> None:
         return_value=Response(200, json={"active_collection": "langchain_radar_active"})
     )
     respx.post("http://test-radar:8000/api/v1/admin/reindex").mock(
-        return_value=Response(200, json={"status": "swapped_successfully"})
+        return_value=Response(202, json={"status": "running"})
     )
 
     with RadarClient(base_url="http://test-radar:8000", admin_token="adm-token") as client:
@@ -63,7 +63,7 @@ def test_sync_radar_client_search_and_health() -> None:
         assert sync_res["active_collection"] == "langchain_radar_active"
 
         reindex_res = client.trigger_reindex(version_tag="v2")
-        assert reindex_res["status"] == "swapped_successfully"
+        assert reindex_res["status"] == "running"
 
     client.close()
 
@@ -111,7 +111,7 @@ async def test_async_radar_client_methods() -> None:
         return_value=Response(200, json={"active_collection": "langchain_radar_active"})
     )
     respx.post("http://test-radar:8000/api/v1/admin/reindex").mock(
-        return_value=Response(200, json={"status": "swapped_successfully"})
+        return_value=Response(202, json={"status": "running"})
     )
 
     async with AsyncRadarClient(
@@ -127,6 +127,6 @@ async def test_async_radar_client_methods() -> None:
         assert sync_res["active_collection"] == "langchain_radar_active"
 
         reindex_res = await client.trigger_reindex(version_tag="v2")
-        assert reindex_res["status"] == "swapped_successfully"
+        assert reindex_res["status"] == "running"
 
     await client.close()
