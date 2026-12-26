@@ -4,6 +4,7 @@ from fastapi.responses import PlainTextResponse
 
 from src.infrastructure.telemetry.metrics import get_metrics
 from src.interfaces.api.middleware import CorrelationAndTelemetryMiddleware
+from src.interfaces.api.v1.catalog import router as catalog_router
 from src.interfaces.api.v1.health import router as health_router
 from src.interfaces.api.v1.search import router as search_router
 from src.interfaces.api.v1.webhook import router as webhook_router
@@ -32,6 +33,7 @@ def create_app() -> FastAPI:
     # Registrar routers
     app.include_router(webhook_router)
     app.include_router(search_router)
+    app.include_router(catalog_router)
     app.include_router(health_router)
 
     @app.get(

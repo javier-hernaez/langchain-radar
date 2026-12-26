@@ -1,6 +1,8 @@
+from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
+from src.domain.models.catalog import ChangeSummary, SymbolMatch
 from src.domain.models.chunk import CodeChunk, DocChunk
 from src.domain.models.search import SearchFilters, SearchResultItem
 
@@ -72,4 +74,21 @@ class VectorRepository(Protocol):
 
     async def delete_chunks(self, collection_name: str, chunk_ids: list[str]) -> None:
         """Elimina fragmentos por su identificador."""
+        ...
+
+    async def find_symbol(
+        self, collection_name: str, name: str, limit: int = 5
+    ) -> list[SymbolMatch]:
+        """Localiza una clase, método o función por su nombre, sin búsqueda semántica."""
+        ...
+
+    async def list_changes(
+        self,
+        collection_name: str,
+        since: datetime,
+        module_prefix: str | None = None,
+        breaking_only: bool = False,
+        limit: int = 20,
+    ) -> list[ChangeSummary]:
+        """PR fusionados desde una fecha, del más reciente al más antiguo."""
         ...

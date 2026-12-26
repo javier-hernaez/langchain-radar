@@ -18,6 +18,9 @@ class SearchFilters(BaseModel):
     is_deprecated: bool | None = Field(default=None)
     since_date: datetime | None = Field(default=None)
     entity_type: str | None = Field(default=None)
+    exclude_entity_type: str | None = Field(
+        default=None, description="Tipo de fragmento que no debe salir, ej. diff_hunk"
+    )
 
 
 class SearchQuery(BaseModel):

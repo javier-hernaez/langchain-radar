@@ -21,7 +21,8 @@ modelo.
 4. **Almacenamiento.** Los fragmentos limpios van a tablas Delta Lake y de ahí a Qdrant, con un vector
    denso (`bge-small-en-v1.5`) y otro disperso (BM25).
 5. **Búsqueda.** `POST /api/v1/search` combina los dos vectores, reordena los resultados con
-   `bge-reranker-base` y añade el contexto del fragmento padre. Todo corre en CPU con FastEmbed.
+   `bge-reranker-base` y añade el contexto del fragmento padre. Todo corre en CPU con FastEmbed. Los
+   diffs solo salen con `include_diffs`.
 
 ## Estructura
 
@@ -64,6 +65,8 @@ uv run python -m src.interfaces.cli.manage eval                # Recall@5, MRR y
 | Método | Ruta | Qué hace |
 | --- | --- | --- |
 | `POST` | `/api/v1/search` | Búsqueda híbrida con reordenación y contexto del padre |
+| `GET` | `/api/v1/symbols/{nombre}` | Definición de una clase, método o función por su nombre |
+| `GET` | `/api/v1/changes` | PR de los últimos días; filtros `days`, `since`, `module` y `breaking_only` |
 | `POST` | `/api/v1/webhook` | Recibe los avisos de GitHub |
 | `GET` | `/api/v1/health` | Comprueba que la API responde |
 | `GET` | `/api/v1/status/sync` | Última sincronización, colección activa y avance de la reindexación |
@@ -78,6 +81,8 @@ from src.interfaces.client import RadarClient
 with RadarClient(base_url="http://localhost:8000") as client:
     for hit in client.search("how to bind tools to chat model", limit=5).results:
         print(f"{hit.rerank_score:.3f} {hit.canonical_import}")
+    for change in client.get_changes(days=7, breaking_only=True).changes:
+        print(f"#{change.pr_number} {change.title}")
 ```
 
 También hay `AsyncRadarClient` con los mismos métodos.
