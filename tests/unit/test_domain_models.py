@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from config.settings import Settings
 from src.domain.exceptions import SecurityViolationError, WebhookValidationError
 from src.domain.models.chunk import ChunkMetadata, CodeChunk
+from src.domain.models.events import is_breaking_pr
 from src.domain.models.search import (
     SearchFilters,
     SearchQuery,
@@ -132,3 +133,18 @@ def test_settings_reject_insecure_production_config() -> None:
 
     ok = Settings(APP_ENV="production", SECRET_KEY="x" * 40, GITHUB_WEBHOOK_SECRET="whsec")
     assert ok.app_env == "production"
+
+
+@pytest.mark.parametrize(
+    ("title", "body", "labels", "expected"),
+    [
+        ("feat!: nueva firma", "", [], True),
+        ("fix(core)!: nueva firma", "", [], True),
+        ("fix(core): nada raro", "", [], False),
+        ("fix: ¡cuidado!: no es la marca", "", [], False),
+        ("fix: algo", "BREAKING CHANGE: cambia la firma", [], True),
+        ("fix: algo", "", ["core", "Breaking"], True),
+    ],
+)
+def test_is_breaking_pr(title: str, body: str, labels: list[str], expected: bool) -> None:
+    assert is_breaking_pr(title, body, labels) is expected

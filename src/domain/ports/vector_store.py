@@ -23,7 +23,7 @@ class VectorRepository(Protocol):
         ...
 
     async def delete_by_file_path(self, collection_name: str, file_path: str) -> int:
-        """Elimina todos los vectores asociados a un archivo modificado o borrado."""
+        """Retira la versión indexada de un fichero. Sus diffs se quedan: son el historial."""
         ...
 
     async def search_hybrid(

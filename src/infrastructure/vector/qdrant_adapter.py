@@ -141,21 +141,12 @@ class QdrantVectorAdapter(VectorRepository):
             ) from e
 
     async def delete_by_file_path(self, collection_name: str, file_path: str) -> int:
-        """Elimina todos los vectores asociados a un archivo modificado o borrado (Tombstoning)."""
+        """Retira la versión indexada de un fichero. Sus diffs se quedan: son el historial."""
         try:
             await asyncio.to_thread(
                 self._client.delete,
                 collection_name=collection_name,
-                points_selector=models.FilterSelector(
-                    filter=models.Filter(
-                        must=[
-                            models.FieldCondition(
-                                key="file_path",
-                                match=models.MatchValue(value=file_path),
-                            )
-                        ]
-                    )
-                ),
+                points_selector=models.FilterSelector(filter=self._version_filter(file_path)),
             )
             return 1
         except Exception as e:
@@ -163,6 +154,16 @@ class QdrantVectorAdapter(VectorRepository):
                 f"Error al eliminar vectores de '{file_path}' en Qdrant: {e}",
                 {"collection_name": collection_name, "file_path": file_path},
             ) from e
+
+    @staticmethod
+    def _version_filter(file_path: str) -> models.Filter:
+        """El contenido indexado de un fichero, sin los diffs que lo han ido cambiando."""
+        return models.Filter(
+            must=[models.FieldCondition(key="file_path", match=models.MatchValue(value=file_path))],
+            must_not=[
+                models.FieldCondition(key="entity_type", match=models.MatchValue(value="diff_hunk"))
+            ],
+        )
 
     def _build_filter(self, filters: SearchFilters | None) -> models.Filter | None:
         if not filters:
