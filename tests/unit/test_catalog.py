@@ -109,9 +109,9 @@ def served(filled: QdrantVectorAdapter) -> Iterator[QdrantVectorAdapter]:
 
 def radar() -> AsyncRadarClient:
     """Cliente de verdad contra la API en memoria."""
-    client = AsyncRadarClient(base_url="http://test")
+    client = AsyncRadarClient(base_url="http://localhost")
     client._client = httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app), base_url="http://localhost"
     )
     return client
 
@@ -187,7 +187,7 @@ async def test_search_only_shows_diffs_when_asked(
 async def call(tool: str, **arguments: Any) -> str:
     from mcp import Client
 
-    async with Client(create_server("http://test", client=radar())) as client:
+    async with Client(create_server("http://localhost", client=radar())) as client:
         result = await client.call_tool(tool, arguments)
     text = "\n".join(getattr(c, "text", "") for c in result.content)
     return f"ERROR {text}" if result.is_error else text

@@ -1,34 +1,41 @@
-# Imagen ligera para la API y el worker de ingesta de LangChain Radar
-FROM python:3.12-slim
+# Imagen de la API y del worker de ingesta de LangChain Radar.
+# Las bases van fijadas por huella; Dependabot propone las nuevas.
+FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
 
-ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1 \
-    UV_NO_CACHE=1 \
-    FASTEMBED_CACHE_PATH=/home/radar/.cache/fastembed
-
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS base
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    git \
-    && rm -rf /var/lib/apt/lists/*
+# Las dependencias, con las versiones y las huellas de uv.lock
+FROM base AS deps
+COPY --from=uv /uv /bin/uv
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_DOWNLOADS=never UV_COMPILE_BYTECODE=1 UV_NO_CACHE=1
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-dev --extra embeddings
 
-COPY --from=ghcr.io/astral-sh/uv:0.4.18 /uv /bin/uv
+FROM base
+# pip no hace falta para ejecutar nada, y así tampoco le sirve a quien se cuele
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m pip uninstall -y --root-user-action=ignore pip
 
-# Instalar dependencias antes de copiar el código para aprovechar la caché de capas
-COPY pyproject.toml README.md ./
-RUN uv pip install --system -e ".[embeddings]"
+# El código y las dependencias son de root: quien los ejecuta no puede cambiarlos. Solo es suya la carpeta de los
+# modelos, que se crea aquí porque, si no existiera, Docker crearía el volumen como root y no se podrían descargar
+RUN useradd --no-create-home --uid 10001 radar \
+    && mkdir -p /home/radar/.cache/fastembed \
+    && chown -R radar:radar /home/radar
 
+COPY --from=deps /opt/venv /opt/venv
 COPY config/ ./config/
 COPY src/ ./src/
-
 # El subcomando `eval` del CLI reutiliza tests/evaluation
 COPY tests/ ./tests/
 
-# Ejecutar sin privilegios de root. La carpeta de modelos se crea aquí, ya con su dueño: si no existe,
-# Docker crea el volumen model_cache como root y el worker no puede descargar los modelos.
-RUN useradd --create-home --uid 10001 radar \
-    && mkdir -p /home/radar/.cache/fastembed \
-    && chown -R radar:radar /app /home/radar
+ENV PATH=/opt/venv/bin:$PATH \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    HOME=/home/radar \
+    FASTEMBED_CACHE_PATH=/home/radar/.cache/fastembed
 USER radar
 
 # Por defecto arranca el consumidor de Redis Streams

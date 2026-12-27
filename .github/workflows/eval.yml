@@ -5,27 +5,29 @@ name: RAG Evaluation Benchmark
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   benchmark:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          persist-credentials: false
 
       - name: Install uv
-        run: curl -LsSf https://astral.sh/uv/install.sh | sh
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          python-version: "3.12"
 
       - name: Install Dependencies
-        run: |
-          uv venv
-          uv pip install -e ".[dev,embeddings]"
+        run: uv sync --locked --all-extras
 
       # Como módulo desde la raíz, para que se pueda importar el paquete src
       - name: Run RAG Evaluation Benchmark
         run: |
-          uv run python -m tests.evaluation.run_rag_eval
+          uv run --no-sync python -m tests.evaluation.run_rag_eval

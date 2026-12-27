@@ -74,7 +74,13 @@ def run_serve(args: argparse.Namespace) -> None:
     import uvicorn
 
     logger.info("Iniciando API FastAPI en %s:%d (reload=%s)...", args.host, args.port, args.reload)
-    uvicorn.run("src.interfaces.api.app:app", host=args.host, port=args.port, reload=args.reload)
+    uvicorn.run(
+        "src.interfaces.api.app:app",
+        host=args.host,
+        port=args.port,
+        reload=args.reload,
+        server_header=False,
+    )
 
 
 async def run_worker(args: argparse.Namespace) -> None:
@@ -271,8 +277,8 @@ def main() -> None:
 
     # Subcomando: serve
     serve_parser = subparsers.add_parser("serve", help="Iniciar servidor API REST (FastAPI)")
-    serve_parser.add_argument("--host", default="0.0.0.0", help="Dirección IP de bind")
-    serve_parser.add_argument("--port", type=int, default=8000, help="Puerto HTTP")
+    serve_parser.add_argument("--host", default=settings.api_host, help="Dirección IP de bind")
+    serve_parser.add_argument("--port", type=int, default=settings.api_port, help="Puerto HTTP")
     serve_parser.add_argument(
         "--reload", action="store_true", help="Recarga en caliente para desarrollo"
     )

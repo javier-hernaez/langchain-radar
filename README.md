@@ -10,7 +10,8 @@ modelo.
 1. **Entrada.** `POST /api/v1/webhook` recibe el aviso de GitHub, comprueba la firma HMAC, descarta los
    repetidos (Redis, `SETNX` con 24 h de caducidad) y lo deja en una cola de Redis Streams. También
    hay un `backfill` que recorre los PR antiguos.
-2. **Worker.** Lee la cola, pide a la API de GitHub los ficheros del PR tal como quedaron en el commit
+2. **Worker.** Lee la cola y se queda con los PR fusionados del repositorio configurado; los de cualquier
+   otro los ignora. Pide a la API de GitHub los ficheros del PR tal como quedaron en el commit
    de merge y guarda el JSON original en MinIO. Los mensajes que se quedan a medias se recuperan con
    `XAUTOCLAIM`; los que fallan varias veces van a `<stream>_dlq`. De cada fichero solo se conserva la
    última versión, y lo que se borra o se renombra desaparece del índice; los diffs se guardan todos.
@@ -42,15 +43,19 @@ tests/            pruebas unitarias y evaluación de la búsqueda
 Necesita Python 3.12 y Docker para los servicios.
 
 ```bash
-uv venv
-uv pip install -e ".[dev,embeddings]"
+uv sync --all-extras                                  # las versiones exactas de uv.lock
 cp .env.example .env
+for clave in SECRET_KEY GITHUB_WEBHOOK_SECRET REDIS_PASSWORD MINIO_ROOT_PASSWORD MINIO_SECRET_KEY QDRANT_API_KEY; do
+  sed -i "s|^$clave=.*|$clave=$(openssl rand -hex 32)|" .env
+done
 docker compose -f docker/docker-compose.yml up -d     # Qdrant :6333, MinIO :9001, Redis :6379
 ```
 
-Las credenciales de MinIO del compose son las de desarrollo; cámbialas antes de exponerlo. Con
-`APP_ENV=production` la aplicación no arranca si `SECRET_KEY` es la de ejemplo o tiene menos de 32
-caracteres, ni si falta `GITHUB_WEBHOOK_SECRET`. El worker necesita `GITHUB_TOKEN`.
+No hay contraseñas por defecto: sin las de `.env`, el compose no arranca. En `GITHUB_TOKEN` va un token de
+GitHub con permiso de solo lectura en repositorios públicos; hace falta para el `backfill`, y sin él el
+worker se queda en las 60 peticiones por hora que GitHub deja hacer sin identificarse. Con
+`APP_ENV=production` la aplicación no arranca si `SECRET_KEY` o `GITHUB_WEBHOOK_SECRET` tienen menos de 32
+caracteres.
 
 ```bash
 uv run python -m src.interfaces.cli.manage serve --port 8000   # API, documentación en /docs
@@ -109,6 +114,24 @@ que esté en marcha, pero no carga modelos y puede correr en otro equipo:
 ```
 
 Con `manage mcp --http 8765` se sirve en `http://127.0.0.1:8765/mcp`, solo para el propio equipo.
+
+## Seguridad
+
+La API y los almacenes solo escuchan en el propio equipo, y la API solo contesta si la piden por uno de los
+nombres de `ALLOWED_HOSTS`. Así, ninguna web abierta en el navegador puede leer el índice, que importa si lo
+que se indexa es un repositorio privado. Las webs que sí deban usarla van en `CORS_ALLOWED_ORIGINS`.
+
+Para recibir los avisos de GitHub, algo tiene que ser público. Con un proxy con HTTPS delante, publica **solo**
+`/api/v1/webhook`, que comprueba la firma, y añade el dominio a `ALLOWED_HOSTS`. Las búsquedas y las métricas no
+piden contraseña, y cada búsqueda gasta CPU: por eso no se hacen más de dos a la vez, con ocho esperando.
+
+- **Webhook.** Se rechaza todo lo que no venga firmado con `GITHUB_WEBHOOK_SECRET`; sin secreto, se rechaza
+  todo. Un aviso repetido o que llega tarde no devuelve el índice a una versión anterior.
+- **Administración.** `/api/v1/admin` pide `SECRET_KEY` y está apagada si no se ha definido.
+- **Contenedores.** Sin root, sin privilegios y con el disco de solo lectura. Solo salen a Internet la API y el
+  worker, y la aplicación entra en MinIO con un usuario que no puede administrarlo.
+- **Dependencias.** Fijadas con su huella en `uv.lock`, y nunca publicadas hace menos de una semana. El CI
+  busca secretos en todo el historial, analiza el código y revisa la imagen.
 
 ## Reindexar
 

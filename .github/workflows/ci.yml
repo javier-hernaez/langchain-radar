@@ -1,40 +1,99 @@
 name: CI - LangChain Radar
 
+# Las acciones y las herramientas van fijadas por huella, con la versión al lado. Dependabot propone las nuevas acciones.
+
 on:
   push:
     branches: [main, master, develop]
   pull_request:
-    branches: [main, master]
+    branches: [main, master, develop]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   quality-and-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          persist-credentials: false
 
       - name: Install uv
-        run: curl -LsSf https://astral.sh/uv/install.sh | sh
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          python-version: "3.12"
 
+      # Falla si uv.lock no corresponde a pyproject.toml
       - name: Install Dependencies
-        run: |
-          uv venv
-          uv pip install -e ".[dev,embeddings]"
+        run: uv sync --locked --all-extras
 
       - name: Lint and Format Check (Ruff)
         run: |
-          uv run ruff check .
-          uv run ruff format --check .
+          uv run --no-sync ruff check .
+          uv run --no-sync ruff format --check .
 
       - name: Strict Type Checking (Mypy)
         run: |
-          uv run mypy src tests
+          uv run --no-sync mypy src tests
 
       - name: Unit & Integration Tests (Pytest)
         run: |
-          uv run pytest --cov=src --cov-report=term-missing --cov-fail-under=85
+          uv run --no-sync pytest --cov=src --cov-report=term-missing --cov-fail-under=85
+
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout Code with its History
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Secrets in the Whole History (Gitleaks)
+        run: >
+          docker run --rm -v "$PWD:/repo:ro"
+          ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git /repo --redact --no-banner --exit-code 1
+
+      - name: Static Analysis (Semgrep)
+        run: >
+          docker run --rm -v "$PWD:/src:ro"
+          semgrep/semgrep:1.188.0@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8
+          semgrep scan --error --metrics=off --config p/owasp-top-ten --config p/python
+          --config p/secrets --config p/github-actions --config p/dockerfile --config p/docker-compose
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: docker build -f docker/Dockerfile.worker -t langchain-radar:ci .
+
+      # La imagen lleva las dependencias de uv.lock, así que las revisa junto con el sistema
+      - name: Known Vulnerabilities (Trivy)
+        run: >
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock
+          aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+          image --scanners vuln --ignore-unfixed --severity HIGH,CRITICAL --exit-code 1 langchain-radar:ci
+
+      - name: The API Starts, Read-Only and Without Privileges
+        run: |
+          docker run -d --name api --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+            -p 127.0.0.1:8000:8000 langchain-radar:ci \
+            python -m src.interfaces.cli.manage serve --host 0.0.0.0
+          curl --retry 30 --retry-delay 1 --retry-all-errors -fsS http://localhost:8000/api/v1/health \
+            || { docker logs api; exit 1; }

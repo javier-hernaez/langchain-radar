@@ -18,25 +18,19 @@ class WebhookValidator:
         self._secret = secret if secret is not None else self._settings.github_webhook_secret
 
     def verify_signature(self, payload_bytes: bytes, signature_header: str | None) -> bool:
-        """Verifica la firma HMAC-SHA256 provista en la cabecera X-Hub-Signature-256."""
+        """Verifica la firma de X-Hub-Signature-256. Sin secreto configurado no hay firma que valga."""
         if not self._secret:
-            # Si no hay secreto configurado en dev, registrar advertencia
-            logger.warning(
-                "GITHUB_WEBHOOK_SECRET no configurado; omitiendo validación criptográfica."
-            )
-            return True
-
-        if not signature_header:
+            logger.warning("Aviso rechazado: falta definir GITHUB_WEBHOOK_SECRET")
             return False
 
-        if not signature_header.startswith("sha256="):
+        if not signature_header or not signature_header.startswith("sha256="):
             return False
 
-        expected_signature = signature_header[7:]
         mac = hmac.new(self._secret.encode("utf-8"), msg=payload_bytes, digestmod=hashlib.sha256)
-        computed_signature = mac.hexdigest()
-
-        return hmac.compare_digest(computed_signature, expected_signature)
+        # En bytes: con texto, compare_digest falla si la cabecera trae algo que no sea ASCII
+        return hmac.compare_digest(
+            mac.hexdigest().encode("ascii"), signature_header[7:].encode("utf-8")
+        )
 
     def validate_and_parse(
         self, payload_bytes: bytes, signature_header: str | None

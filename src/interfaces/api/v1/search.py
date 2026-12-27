@@ -11,10 +11,13 @@ from src.domain.ports.vector_store import VectorRepository
 from src.infrastructure.embeddings.bge_m3_local import FastembedEmbeddingAdapter
 from src.infrastructure.embeddings.bge_reranker_local import FastembedRerankerAdapter
 from src.infrastructure.vector.qdrant_adapter import QdrantVectorAdapter
+from src.interfaces.api.security import WorkLimiter
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1", tags=["Search"])
+
+_searches = WorkLimiter(running=2, waiting=8)
 
 _search_use_case: SearchCodeUseCase | None = None
 _embedding_engine: EmbeddingEngine | None = None
@@ -59,4 +62,5 @@ def set_search_use_case(use_case: SearchCodeUseCase | None) -> None:
 async def search_code(query: SearchQuery) -> SearchResponse:
     """Ejecuta búsqueda híbrida en dos etapas con enriquecimiento contextual."""
     use_case = get_search_use_case()
-    return await use_case.execute(query)
+    async with _searches.slot():
+        return await use_case.execute(query)

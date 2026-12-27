@@ -11,15 +11,17 @@ class SearchFilters(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     module_prefix: str | None = Field(
-        default=None, description="Prefijo del módulo a filtrar, ej. langchain_core"
+        default=None, max_length=200, description="Prefijo del módulo a filtrar, ej. langchain_core"
     )
     semver_major: int | None = Field(default=None, ge=0)
     semver_minor: int | None = Field(default=None, ge=0)
     is_deprecated: bool | None = Field(default=None)
     since_date: datetime | None = Field(default=None)
-    entity_type: str | None = Field(default=None)
+    entity_type: str | None = Field(default=None, max_length=50)
     exclude_entity_type: str | None = Field(
-        default=None, description="Tipo de fragmento que no debe salir, ej. diff_hunk"
+        default=None,
+        max_length=50,
+        description="Tipo de fragmento que no debe salir, ej. diff_hunk",
     )
 
 
@@ -28,8 +30,11 @@ class SearchQuery(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    # Los modelos solo leen los primeros 512 tokens
     query: str = Field(
-        min_length=2, description="Texto de la consulta en lenguaje natural o código"
+        min_length=2,
+        max_length=4000,
+        description="Texto de la consulta en lenguaje natural o código",
     )
     limit: int = Field(
         default=5, ge=1, le=50, description="Número de resultados finales a devolver"

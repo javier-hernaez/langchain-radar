@@ -126,13 +126,36 @@ def test_domain_exceptions() -> None:
 
 
 def test_settings_reject_insecure_production_config() -> None:
-    with pytest.raises(ValidationError, match="SECRET_KEY"):
-        Settings(APP_ENV="production", GITHUB_WEBHOOK_SECRET="whsec")
-    with pytest.raises(ValidationError, match="GITHUB_WEBHOOK_SECRET"):
-        Settings(APP_ENV="production", SECRET_KEY="x" * 40, GITHUB_WEBHOOK_SECRET="")
+    with pytest.raises(ValidationError, match="SECRET_KEY debe"):
+        Settings(APP_ENV="production", GITHUB_WEBHOOK_SECRET="y" * 40)
+    with pytest.raises(ValidationError, match="GITHUB_WEBHOOK_SECRET debe"):
+        Settings(APP_ENV="production", SECRET_KEY="x" * 40, GITHUB_WEBHOOK_SECRET="corto")
 
-    ok = Settings(APP_ENV="production", SECRET_KEY="x" * 40, GITHUB_WEBHOOK_SECRET="whsec")
+    ok = Settings(APP_ENV="production", SECRET_KEY="x" * 40, GITHUB_WEBHOOK_SECRET="y" * 40)
     assert ok.app_env == "production"
+
+
+def test_example_secrets_count_as_undefined() -> None:
+    settings = Settings(
+        SECRET_KEY="dev-secret-key-change-in-production",
+        GITHUB_WEBHOOK_SECRET="your_webhook_hmac_secret_here",
+    )
+    assert settings.secret_key == ""
+    assert settings.github_webhook_secret == ""
+
+
+def test_lists_are_read_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ALLOWED_HOSTS", "radar.example.com, localhost,")
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "")
+    settings = Settings()
+    assert settings.allowed_hosts == ("radar.example.com", "localhost")
+    assert settings.cors_allowed_origins == ()
+
+
+def test_repository_names_cannot_change_the_github_url() -> None:
+    for owner, name in (("../user", "repo"), ("owner", "a/../../b"), ("owner", "repo?x=1")):
+        with pytest.raises(ValidationError):
+            Settings(GITHUB_REPO_OWNER=owner, GITHUB_REPO_NAME=name)
 
 
 @pytest.mark.parametrize(

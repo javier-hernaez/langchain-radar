@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import os
+import re
 import shutil
 import tempfile
 from pathlib import PurePosixPath
@@ -8,7 +10,13 @@ from src.domain.exceptions import StorageError
 
 logger = logging.getLogger(__name__)
 
-# Archivos y extensiones excluidos rigurosamente según PRD 6.1.3 y 12.1.7
+# Acaban siendo argumentos de git, que entiende como opciones los que empiezan por guion
+_REPO_URL = re.compile(r"https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
+_COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
+# Sin otros protocolos y sin quedarse esperando a que alguien escriba una contraseña
+_GIT_ENV = {"GIT_ALLOW_PROTOCOL": "https", "GIT_TERMINAL_PROMPT": "0"}
+
+# Ficheros que no aportan nada a la búsqueda
 EXCLUDED_EXTENSIONS: set[str] = {
     ".lock",
     ".png",
@@ -93,6 +101,9 @@ class ShallowGitEngine:
         Retorna:
             Lista de tuplas (file_path, content_text)
         """
+        if not _REPO_URL.fullmatch(repo_url) or not _COMMIT_SHA.fullmatch(commit_sha):
+            raise StorageError(f"Repositorio o commit no válidos: {repo_url!r}, {commit_sha!r}")
+        env = {**os.environ, **_GIT_ENV}
         temp_dir = tempfile.mkdtemp(prefix="radar_shallow_")
         try:
             # 1. Clon superficial con filtro de blobs para no descargar el historial completo
@@ -111,6 +122,7 @@ class ShallowGitEngine:
                 *clone_cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                env=env,
             )
             stdout, stderr = await proc.communicate()
             if proc.returncode != 0:
@@ -124,6 +136,7 @@ class ShallowGitEngine:
                 *list_cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                env=env,
             )
             stdout_ls, stderr_ls = await proc_ls.communicate()
             if proc_ls.returncode != 0:
@@ -154,6 +167,7 @@ class ShallowGitEngine:
                     *cat_cmd,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
+                    env=env,
                 )
                 stdout_cat, _ = await proc_cat.communicate()
                 if proc_cat.returncode == 0:
@@ -163,5 +177,5 @@ class ShallowGitEngine:
             return result
 
         finally:
-            # Purgar directorio efímero (regla de workers stateless PRD 12.1.1)
+            # El worker no guarda nada en disco entre un evento y otro
             shutil.rmtree(temp_dir, ignore_errors=True)
