@@ -143,6 +143,11 @@ def verify_admin_token(
     authorization: Annotated[str | None, Header()] = None,
 ) -> None:
     """Valida el token Bearer para endpoints de gobernanza administrativa."""
+    if not settings.secret_key:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="La administración está apagada: falta definir SECRET_KEY",
+        )
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

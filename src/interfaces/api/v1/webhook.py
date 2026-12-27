@@ -16,6 +16,9 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1", tags=["Webhooks"])
 
+# Lo más que pesa un aviso de GitHub
+_MAX_WEBHOOK_BYTES = 25 * 1024 * 1024
+
 # Instancias compartidas por inyección o defaults
 _validator: WebhookValidator | None = None
 _event_queue: EventQueue | None = None
@@ -60,11 +63,13 @@ def set_dependencies(
     status_code=status.HTTP_202_ACCEPTED,
     summary="Receptor seguro de GitHub Webhooks",
     description="Valida la firma HMAC-SHA256, deduplica en Redis y encola el evento en <20ms",
+    max_body_size=_MAX_WEBHOOK_BYTES,
 )
 async def handle_github_webhook(
     request: Request,
     response: Response,
-    x_github_delivery: Annotated[str | None, Header()] = None,
+    # Acaba siendo una clave de Redis y el nombre de un objeto en MinIO
+    x_github_delivery: Annotated[str | None, Header(pattern=r"^[A-Za-z0-9_-]{1,64}$")] = None,
     x_github_event: Annotated[str | None, Header()] = None,
     x_hub_signature_256: Annotated[str | None, Header()] = None,
 ) -> dict[str, str]:
@@ -75,17 +80,17 @@ async def handle_github_webhook(
     bronze = get_bronze()
     settings = get_settings()
 
-    # 1. Manejo de ping inicial de GitHub
-    if x_github_event == "ping":
-        response.status_code = status.HTTP_200_OK
-        return {"status": "pong"}
-
-    # 2. Validación de firma criptográfica
+    # 1. Validación de firma criptográfica
     if not validator.verify_signature(raw_body, x_hub_signature_256):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Firma criptográfica HMAC-SHA256 inválida o ausente",
         )
+
+    # 2. Manejo de ping inicial de GitHub, que también viene firmado
+    if x_github_event == "ping":
+        response.status_code = status.HTTP_200_OK
+        return {"status": "pong"}
 
     # 3. Decodificar payload antes de marcar el evento, para no deduplicar basura
     try:

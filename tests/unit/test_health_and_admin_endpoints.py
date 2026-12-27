@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from config.settings import get_settings
+from config.settings import Settings, get_settings
 from src.application.use_cases.reindex import ReindexSummary
 from src.domain.exceptions import VectorStoreError
 from src.infrastructure.state.redis_state import RedisStateStore
@@ -16,7 +16,7 @@ from src.interfaces.api.v1 import health
 @pytest.mark.asyncio
 async def test_health_check_endpoint() -> None:
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
         response = await client.get("/api/v1/health")
         assert response.status_code == 200
         data = response.json()
@@ -42,7 +42,7 @@ async def test_sync_status_endpoint() -> None:
     set_health_state_store(mock_state)
 
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
         response = await client.get("/api/v1/status/sync")
         assert response.status_code == 200
         data = response.json()
@@ -53,7 +53,7 @@ async def test_sync_status_endpoint() -> None:
 
 
 def reindex_headers() -> dict[str, str]:
-    return {"Authorization": f"Bearer {get_settings().secret_key}"}
+    return {"Authorization": "Bearer clave-de-prueba"}
 
 
 @pytest.fixture
@@ -67,14 +67,16 @@ def reindex(monkeypatch: pytest.MonkeyPatch) -> Iterator[AsyncMock]:
     health.set_reindex_use_case(use_case)
     health.set_health_vector_repo(vector)
     health.set_health_state_store(RedisStateStore())
+    app.dependency_overrides[get_settings] = lambda: Settings(SECRET_KEY="clave-de-prueba")
     yield use_case
+    app.dependency_overrides.clear()
     health.set_reindex_use_case(None)
     health.set_health_vector_repo(None)
     health.set_health_state_store(None)
 
 
 def api() -> httpx.AsyncClient:
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost")
 
 
 async def test_admin_reindex_requires_token(reindex: AsyncMock) -> None:
@@ -84,6 +86,19 @@ async def test_admin_reindex_requires_token(reindex: AsyncMock) -> None:
         wrong = {"Authorization": "Bearer wrong_token"}
         res = await client.post("/api/v1/admin/reindex", headers=wrong, json=body)
         assert res.status_code == 403
+    assert not reindex.execute.called
+
+
+async def test_admin_is_off_without_a_secret_key(reindex: AsyncMock) -> None:
+    app.dependency_overrides[get_settings] = lambda: Settings(SECRET_KEY="")
+    async with api() as client:
+        for token in ("", "dev-secret-key-change-in-production"):
+            res = await client.post(
+                "/api/v1/admin/reindex",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"new_version_tag": "v2"},
+            )
+            assert res.status_code == 503
     assert not reindex.execute.called
 
 

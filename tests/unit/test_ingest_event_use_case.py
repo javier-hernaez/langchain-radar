@@ -1,8 +1,10 @@
 import json
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from config.settings import Settings
 from src.application.use_cases.ingest_event import IngestEventUseCase
 from src.domain.models.events import CommitFileChange
 
@@ -11,6 +13,7 @@ from src.domain.models.events import CommitFileChange
 async def test_ingest_event_use_case_merged_pr_success() -> None:
     mock_silver = AsyncMock()
     mock_vector = AsyncMock()
+    mock_vector.indexed_at.return_value = None
     mock_embedding = MagicMock()
     mock_queue = AsyncMock()
 
@@ -136,6 +139,7 @@ async def test_ingest_event_malformed_json() -> None:
 async def test_ingest_event_various_file_types() -> None:
     mock_silver = AsyncMock()
     mock_vector = AsyncMock()
+    mock_vector.indexed_at.return_value = None
     mock_embedding = MagicMock()
     mock_embedding.embed_dense.return_value = [[0.1, 0.2], [0.3, 0.4]]
     mock_embedding.embed_sparse.return_value = [([0], [1.0]), ([1], [1.0])]
@@ -215,6 +219,7 @@ async def test_ingest_real_webhook_payload_fetches_files_and_full_content() -> N
     mock_silver = AsyncMock()
     mock_vector = AsyncMock()
     mock_vector.upsert_chunks.return_value = 3
+    mock_vector.indexed_at.return_value = None
     mock_embedding = MagicMock()
     mock_embedding.embed_dense.side_effect = lambda texts: [[0.1] for _ in texts]
     mock_embedding.embed_sparse.side_effect = lambda texts: [([1], [0.5]) for _ in texts]
@@ -246,6 +251,7 @@ async def test_ingest_real_webhook_payload_fetches_files_and_full_content() -> N
         embedding_engine=mock_embedding,
         event_queue=mock_queue,
         source_host=host,
+        settings=Settings(GITHUB_REPO_OWNER="acme", GITHUB_REPO_NAME="Widgets"),
     )
 
     # Estructura real encolada por el webhook: el PR no trae "files"
@@ -273,8 +279,8 @@ async def test_ingest_real_webhook_payload_fetches_files_and_full_content() -> N
     )
 
     assert processed is True
-    assert host.pr_calls == [("acme", "widgets", 42)]
-    assert ("acme", "widgets", "libs/core/prompt.py", merge_sha) in host.content_calls
+    assert host.pr_calls == [("acme", "Widgets", 42)]
+    assert ("acme", "Widgets", "libs/core/prompt.py", merge_sha) in host.content_calls
     # El renombrado elimina los vectores de la ruta anterior
     mock_vector.delete_by_file_path.assert_any_call(
         "langchain_radar_active", "libs/core/old_name.py"
@@ -286,3 +292,69 @@ async def test_ingest_real_webhook_payload_fetches_files_and_full_content() -> N
     # La etiqueta "breaking" se propaga a los chunks estructurales
     assert any(c.metadata.breaking_change for c in chunks if c.metadata.entity_type == "class")
     mock_queue.ack_event.assert_called_with("s", "g", "m-1")
+
+
+def merged_pr(repository: str, merged_at: str, status: str = "modified") -> dict[str, str]:
+    file = {"filename": "libs/core/chat.py", "status": status, "patch": "@@ -1 +1 @@\n-a\n+b"}
+    event = {
+        "action": "closed",
+        "payload": {
+            "repository": {"full_name": repository},
+            "pull_request": {
+                "number": 7,
+                "title": "fix: chat",
+                "merged": True,
+                "merged_at": merged_at,
+                "merge_commit_sha": "7" * 40,
+                "user": {"login": "dev"},
+                "files": [file],
+            },
+        },
+    }
+    return {"payload": json.dumps(event)}
+
+
+def ingest_with(vector: AsyncMock, host: FakeSourceHost) -> tuple[IngestEventUseCase, AsyncMock]:
+    embedding = MagicMock()
+    embedding.embed_dense.side_effect = lambda texts: [[0.1] for _ in texts]
+    embedding.embed_sparse.side_effect = lambda texts: [([1], [0.5]) for _ in texts]
+    queue = AsyncMock()
+    use_case = IngestEventUseCase(
+        silver_storage=AsyncMock(),
+        vector_repo=vector,
+        embedding_engine=embedding,
+        event_queue=queue,
+        source_host=host,
+    )
+    return use_case, queue
+
+
+@pytest.mark.parametrize("foreign", ["otro/langchain", "langchain-ai/otro", "langchain-ai/../../x"])
+async def test_ingest_ignores_other_repositories(foreign: str) -> None:
+    vector, host = AsyncMock(), FakeSourceHost(files=[], contents={})
+    use_case, queue = ingest_with(vector, host)
+
+    assert await use_case.process_stream_message(
+        "s", "g", "m-1", merged_pr(foreign, "2026-10-01T10:00:00Z")
+    )
+    assert not vector.mock_calls
+    assert not host.pr_calls
+    assert not host.content_calls
+    queue.ack_event.assert_awaited_once_with("s", "g", "m-1")
+
+
+@pytest.mark.parametrize("status", ["modified", "removed"])
+async def test_late_event_does_not_bring_back_an_older_version(status: str) -> None:
+    vector = AsyncMock()
+    vector.indexed_at.return_value = datetime(2026, 10, 2, tzinfo=UTC)
+    host = FakeSourceHost(files=[], contents={"libs/core/chat.py": "class Old: ...\n"})
+    use_case, _ = ingest_with(vector, host)
+
+    fields = merged_pr("LangChain-AI/langchain", "2026-10-01T10:00:00Z", status)
+    assert await use_case.process_stream_message("s", "g", "m-1", fields)
+
+    assert not vector.delete_by_file_path.called
+    assert host.content_calls == []
+    # El diff sí se guarda: es historial
+    [chunk] = vector.upsert_chunks.call_args.kwargs["chunks"]
+    assert chunk.metadata.entity_type == "diff_hunk"

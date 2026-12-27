@@ -10,6 +10,10 @@ from src.domain.ports.event_queue import EventQueue
 
 logger = logging.getLogger(__name__)
 
+# Redis guarda en memoria también los mensajes ya procesados. El original de cada evento está en MinIO
+_MAX_QUEUED = 10_000
+_MAX_FAILED = 1_000
+
 
 class RedisStreamsAdapter(EventQueue):
     """Adaptador de infraestructura para Redis Streams, deduplicación atómica y Consumer Groups."""
@@ -27,6 +31,7 @@ class RedisStreamsAdapter(EventQueue):
                 host=self._settings.redis_host,
                 port=self._settings.redis_port,
                 db=self._settings.redis_db,
+                password=self._settings.redis_password or None,
                 decode_responses=True,
             )
 
@@ -57,7 +62,12 @@ class RedisStreamsAdapter(EventQueue):
         """Encola el evento en Redis Streams y devuelve el Message ID asignado."""
         try:
             fields = {"event_id": event_id, "payload": payload_json}
-            res = await self._client.xadd(stream_name, fields)  # type: ignore[arg-type]
+            res = await self._client.xadd(
+                stream_name,
+                fields,  # type: ignore[arg-type]
+                maxlen=_MAX_QUEUED,
+                approximate=True,
+            )
             return str(res)
         except Exception as e:
             raise EventQueueError(
@@ -178,7 +188,12 @@ class RedisStreamsAdapter(EventQueue):
                 "error": error_message,
                 "payload": payload_json,
             }
-            res = await self._client.xadd(dlq_stream, fields)  # type: ignore[arg-type]
+            res = await self._client.xadd(
+                dlq_stream,
+                fields,  # type: ignore[arg-type]
+                maxlen=_MAX_FAILED,
+                approximate=True,
+            )
             msg_id = str(res)
             logger.error("Evento %s derivado a DLQ %s (id: %s)", event_id, dlq_stream, msg_id)
             return msg_id
