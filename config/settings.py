@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     api_port: int = Field(default=8000, alias="API_PORT", ge=1024, le=65535)
     secret_key: str = Field(default=DEFAULT_SECRET_KEY, alias="SECRET_KEY")
 
+    # Dirección de la API para los clientes que se conectan a ella (servidor MCP)
+    radar_api_url: str = Field(default="http://localhost:8000", alias="RADAR_API_URL")
+
     # Ingesta GitHub
     github_token: str = Field(default="", alias="GITHUB_TOKEN")
     github_webhook_secret: str = Field(default="", alias="GITHUB_WEBHOOK_SECRET")

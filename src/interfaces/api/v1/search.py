@@ -17,6 +17,15 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1", tags=["Search"])
 
 _search_use_case: SearchCodeUseCase | None = None
+_embedding_engine: EmbeddingEngine | None = None
+
+
+def get_embedding_engine() -> EmbeddingEngine:
+    """Un solo modelo de embeddings por proceso: lo comparten la búsqueda y la reindexación."""
+    global _embedding_engine
+    if _embedding_engine is None:
+        _embedding_engine = FastembedEmbeddingAdapter(settings=get_settings())
+    return _embedding_engine
 
 
 def get_search_use_case() -> SearchCodeUseCase:
@@ -24,11 +33,10 @@ def get_search_use_case() -> SearchCodeUseCase:
     if _search_use_case is None:
         settings = get_settings()
         vector_repo: VectorRepository = QdrantVectorAdapter(settings=settings)
-        embedding_engine: EmbeddingEngine = FastembedEmbeddingAdapter(settings=settings)
         reranker_engine: RerankerEngine = FastembedRerankerAdapter(settings=settings)
         _search_use_case = SearchCodeUseCase(
             vector_repo=vector_repo,
-            embedding_engine=embedding_engine,
+            embedding_engine=get_embedding_engine(),
             reranker_engine=reranker_engine,
             settings=settings,
         )

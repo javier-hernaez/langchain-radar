@@ -66,13 +66,16 @@ class SearchCodeUseCase:
 
         # Extraer Top-25 candidatos (o proporcional al límite solicitado)
         candidate_limit = max(25, query.limit * 5)
+        filters = query.filters
+        if not query.include_diffs and filters.entity_type is None:
+            filters = filters.model_copy(update={"exclude_entity_type": "diff_hunk"})
         candidates = await self._vector_repo.search_hybrid(
             collection_name=target_collection,
             dense_vector=dense_vector,
             sparse_indices=sparse_indices,
             sparse_values=sparse_values,
             limit=candidate_limit,
-            filters=query.filters,
+            filters=filters,
         )
 
         stage1_duration_ms = (time.monotonic() - stage1_start) * 1000.0

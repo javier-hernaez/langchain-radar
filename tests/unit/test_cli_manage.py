@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from src.application.use_cases.reindex import ReindexSummary
 from src.interfaces.cli.manage import (
     main,
     run_backfill,
@@ -34,7 +35,7 @@ async def test_cli_run_backfill() -> None:
             files_processed=10,
             chunks_created=25,
             chunks_indexed=25,
-            chunks_skipped_by_hash=0,
+            files_already_newer=0,
             duration_seconds=1.2,
         )
         mock_use_case_cls.return_value = mock_instance
@@ -87,19 +88,43 @@ async def test_cli_run_worker() -> None:
         assert mock_use_case.process_stream_message.called
 
 
-@pytest.mark.asyncio
-async def test_cli_run_reindex() -> None:
-    args = argparse.Namespace(
-        version_tag="2026_test",
-        swap_alias=True,
+async def test_cli_run_reindex(caplog: pytest.LogCaptureFixture) -> None:
+    args = argparse.Namespace(version_tag="2026_test", swap_alias=True)
+    summary = ReindexSummary(
+        previous_collection="langchain_radar_active",
+        new_collection="langchain_radar_2026_test",
+        chunks_copied=12,
+        swapped=True,
+        duration_seconds=1.0,
     )
-    with patch("src.interfaces.cli.manage.QdrantVectorAdapter") as mock_vector_cls:
-        mock_vector = AsyncMock()
-        mock_vector_cls.return_value = mock_vector
-
+    with (
+        patch("src.interfaces.cli.manage.FastembedEmbeddingAdapter") as embedder,
+        patch("src.interfaces.cli.manage.QdrantVectorAdapter") as adapter,
+        patch("src.interfaces.cli.manage.ReindexUseCase") as use_case,
+        caplog.at_level("INFO"),
+    ):
+        embedder.return_value.dimension = 768
+        use_case.return_value.execute = AsyncMock(return_value=summary)
         await run_reindex(args)
-        assert mock_vector.ensure_collection.called
-        assert mock_vector.switch_alias.called
+
+    # La colección nueva se crea con la dimensión del modelo configurado
+    assert adapter.call_args.kwargs["dimension"] == 768
+    call = use_case.return_value.execute.await_args
+    assert call.kwargs["new_collection"] == "langchain_radar_2026_test"
+    assert call.kwargs["swap"] is True
+    assert "12 fragmentos" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("argv", "port"), [(["mcp"], None), (["mcp", "--http", "8765"], 8765)], ids=["stdio", "http"]
+)
+def test_cli_mcp(argv: list[str], port: int | None) -> None:
+    with (
+        patch("sys.argv", ["manage.py", *argv, "--api-url", "http://radar:8000"]),
+        patch("src.interfaces.mcp.server.serve") as serve,
+    ):
+        main()
+    serve.assert_called_once_with(api_url="http://radar:8000", http_port=port)
 
 
 @pytest.mark.asyncio

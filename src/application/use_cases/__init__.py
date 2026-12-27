@@ -4,6 +4,7 @@ from src.application.use_cases.backfill import (
     BackfillUseCase,
 )
 from src.application.use_cases.ingest_event import IngestEventUseCase
+from src.application.use_cases.reindex import ReindexSummary, ReindexUseCase
 from src.application.use_cases.search_code import SearchCodeUseCase
 
 __all__ = [
@@ -11,5 +12,7 @@ __all__ = [
     "BackfillRequest",
     "BackfillSummary",
     "IngestEventUseCase",
+    "ReindexSummary",
+    "ReindexUseCase",
     "SearchCodeUseCase",
 ]

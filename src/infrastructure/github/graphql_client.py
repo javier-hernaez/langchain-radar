@@ -7,7 +7,7 @@ import httpx
 
 from config.settings import Settings, get_settings
 from src.domain.exceptions import RateLimitExceededError, StorageError
-from src.domain.models.events import CommitFileChange, PRMergedPayload
+from src.domain.models.events import CommitFileChange, PRMergedPayload, is_breaking_pr
 
 logger = logging.getLogger(__name__)
 
@@ -225,11 +225,7 @@ class GitHubGraphQLClient:
             # Detección de Breaking Change
             title = node.get("title", "")
             body = node.get("body", "") or ""
-            is_breaking = (
-                "breaking change" in title.lower()
-                or "breaking change" in body.lower()
-                or any("breaking" in lbl.lower() for lbl in labels)
-            )
+            is_breaking = is_breaking_pr(title, body, labels)
 
             # Merge commit SHA
             merge_commit = node.get("mergeCommit") or {}

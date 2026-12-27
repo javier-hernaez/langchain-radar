@@ -8,7 +8,8 @@ from qdrant_client.http.exceptions import UnexpectedResponse
 
 from config.settings import Settings, get_settings
 from src.domain.exceptions import VectorStoreError
-from src.domain.models.chunk import CodeChunk, DocChunk
+from src.domain.models.catalog import ChangeSummary, SymbolMatch
+from src.domain.models.chunk import ChunkMetadata, CodeChunk, DocChunk
 from src.domain.models.search import SearchFilters, SearchResultItem
 from src.domain.ports.vector_store import VectorRepository
 
@@ -63,6 +64,8 @@ class QdrantVectorAdapter(VectorRepository):
             "semver_minor": models.PayloadSchemaType.INTEGER,
             "is_deprecated": models.PayloadSchemaType.BOOL,
             "commit_date": models.PayloadSchemaType.DATETIME,
+            "breaking_change": models.PayloadSchemaType.BOOL,
+            "parent_chunk_id": models.PayloadSchemaType.KEYWORD,
         }
         for field_name, schema in payload_indexes.items():
             self._client.create_payload_index(
@@ -141,21 +144,12 @@ class QdrantVectorAdapter(VectorRepository):
             ) from e
 
     async def delete_by_file_path(self, collection_name: str, file_path: str) -> int:
-        """Elimina todos los vectores asociados a un archivo modificado o borrado (Tombstoning)."""
+        """Retira la versión indexada de un fichero. Sus diffs se quedan: son el historial."""
         try:
             await asyncio.to_thread(
                 self._client.delete,
                 collection_name=collection_name,
-                points_selector=models.FilterSelector(
-                    filter=models.Filter(
-                        must=[
-                            models.FieldCondition(
-                                key="file_path",
-                                match=models.MatchValue(value=file_path),
-                            )
-                        ]
-                    )
-                ),
+                points_selector=models.FilterSelector(filter=self._version_filter(file_path)),
             )
             return 1
         except Exception as e:
@@ -163,6 +157,33 @@ class QdrantVectorAdapter(VectorRepository):
                 f"Error al eliminar vectores de '{file_path}' en Qdrant: {e}",
                 {"collection_name": collection_name, "file_path": file_path},
             ) from e
+
+    @staticmethod
+    def _version_filter(file_path: str) -> models.Filter:
+        """El contenido indexado de un fichero, sin los diffs que lo han ido cambiando."""
+        return models.Filter(
+            must=[models.FieldCondition(key="file_path", match=models.MatchValue(value=file_path))],
+            must_not=[
+                models.FieldCondition(key="entity_type", match=models.MatchValue(value="diff_hunk"))
+            ],
+        )
+
+    async def indexed_at(self, collection_name: str, file_path: str) -> datetime | None:
+        """Fecha del commit de la versión indexada de un fichero, o None si no está."""
+        try:
+            records = await asyncio.to_thread(
+                self._scroll_all,
+                collection_name,
+                self._version_filter(file_path),
+                with_payload=["commit_date"],
+            )
+        except Exception as e:
+            raise VectorStoreError(
+                f"Error al consultar la versión de '{file_path}' en Qdrant: {e}",
+                {"collection_name": collection_name, "file_path": file_path},
+            ) from e
+        dates = [datetime.fromisoformat(r.payload["commit_date"]) for r in records if r.payload]
+        return max(dates, default=None)
 
     def _build_filter(self, filters: SearchFilters | None) -> models.Filter | None:
         if not filters:
@@ -212,9 +233,18 @@ class QdrantVectorAdapter(VectorRepository):
                 )
             )
 
-        if not must_conditions:
+        excluded: list[models.Condition] = []
+        if filters.exclude_entity_type is not None:
+            excluded.append(
+                models.FieldCondition(
+                    key="entity_type",
+                    match=models.MatchValue(value=filters.exclude_entity_type),
+                )
+            )
+
+        if not must_conditions and not excluded:
             return None
-        return models.Filter(must=must_conditions)
+        return models.Filter(must=must_conditions or None, must_not=excluded or None)
 
     @staticmethod
     def _payload_to_item(payload: dict[str, Any], score: float) -> SearchResultItem:
@@ -341,7 +371,14 @@ class QdrantVectorAdapter(VectorRepository):
     async def switch_alias(
         self, alias_name: str, target_collection: str, old_collection: str | None = None
     ) -> None:
-        """Cambio atómico de alias de colección para migraciones Blue/Green con zero-downtime."""
+        """Cambio atómico de alias de colección para migraciones Blue/Green con zero-downtime.
+
+        La primera vez el nombre del alias lo ocupa una colección de verdad (la que crea el backfill) y
+        Qdrant no admite las dos cosas: hay que borrarla antes. Es el único caso con un corte, de
+        milisegundos.
+        """
+        if await self.resolve_collection(alias_name) == alias_name:
+            await asyncio.to_thread(self._client.delete_collection, alias_name)
         operations: list[models.AliasOperations] = []
         if old_collection:
             operations.append(
@@ -368,3 +405,216 @@ class QdrantVectorAdapter(VectorRepository):
                 f"Error inesperado al cambiar alias en Qdrant: {e}",
                 {"alias": alias_name, "target": target_collection},
             ) from e
+
+    async def resolve_collection(self, name: str) -> str | None:
+        """Colección real que hay detrás de un nombre o alias, o None si no existe."""
+        try:
+            return await asyncio.to_thread(self._resolve_collection_sync, name)
+        except Exception as e:
+            raise VectorStoreError(
+                f"Error al consultar la colección '{name}' en Qdrant: {e}",
+                {"collection_name": name},
+            ) from e
+
+    def _resolve_collection_sync(self, name: str) -> str | None:
+        for alias in self._client.get_aliases().aliases:
+            if alias.alias_name == name:
+                return alias.collection_name
+        return name if self._client.collection_exists(name) else None
+
+    def _scroll_all(
+        self,
+        collection_name: str,
+        scroll_filter: models.Filter | None = None,
+        with_payload: bool | list[str] = True,
+    ) -> list[models.Record]:
+        """Recorre todos los puntos que cumplen un filtro, página a página."""
+        records: list[models.Record] = []
+        offset: Any = None
+        while True:
+            page, offset = self._client.scroll(
+                collection_name=collection_name,
+                scroll_filter=scroll_filter,
+                limit=512,
+                offset=offset,
+                with_payload=with_payload,
+            )
+            records.extend(page)
+            if offset is None:
+                return records
+
+    async def list_chunk_ids(self, collection_name: str) -> set[str]:
+        """Identificadores de todos los fragmentos de una colección."""
+        try:
+            records = await asyncio.to_thread(self._scroll_all, collection_name, with_payload=False)
+        except Exception as e:
+            raise VectorStoreError(
+                f"Error al recorrer '{collection_name}' en Qdrant: {e}",
+                {"collection_name": collection_name},
+            ) from e
+        return {str(r.id) for r in records}
+
+    async def read_chunks(
+        self, collection_name: str, chunk_ids: list[str]
+    ) -> list[CodeChunk | DocChunk]:
+        """Reconstruye fragmentos completos a partir de lo guardado, para volver a indexarlos."""
+        try:
+            records = await asyncio.to_thread(
+                self._client.retrieve,
+                collection_name=collection_name,
+                ids=chunk_ids,
+                with_payload=True,
+            )
+        except Exception as e:
+            raise VectorStoreError(
+                f"Error al leer fragmentos de '{collection_name}' en Qdrant: {e}",
+                {"collection_name": collection_name, "count": len(chunk_ids)},
+            ) from e
+        return [self._payload_to_chunk(r.payload) for r in records if r.payload]
+
+    @staticmethod
+    def _payload_to_chunk(payload: dict[str, Any]) -> CodeChunk | DocChunk:
+        metadata = ChunkMetadata.model_validate(
+            {k: v for k, v in payload.items() if k in ChunkMetadata.model_fields}
+        )
+        lines = {"start_line": payload.get("start_line", 1), "end_line": payload.get("end_line", 1)}
+        if payload.get("raw_code") is None:
+            return DocChunk(content=payload["content"], metadata=metadata, **lines)
+        return CodeChunk(
+            content=payload["content"], raw_code=payload["raw_code"], metadata=metadata, **lines
+        )
+
+    async def delete_chunks(self, collection_name: str, chunk_ids: list[str]) -> None:
+        """Elimina fragmentos por su identificador."""
+        try:
+            await asyncio.to_thread(
+                self._client.delete,
+                collection_name=collection_name,
+                points_selector=models.PointIdsList(points=list(chunk_ids)),
+            )
+        except Exception as e:
+            raise VectorStoreError(
+                f"Error al eliminar fragmentos de '{collection_name}' en Qdrant: {e}",
+                {"collection_name": collection_name, "count": len(chunk_ids)},
+            ) from e
+
+    async def find_symbol(
+        self, collection_name: str, name: str, limit: int = 5
+    ) -> list[SymbolMatch]:
+        """Localiza una clase, método o función por su nombre, sin búsqueda semántica."""
+        try:
+            return await asyncio.to_thread(self._find_symbol_sync, collection_name, name, limit)
+        except Exception as e:
+            raise VectorStoreError(
+                f"Error al buscar el símbolo '{name}' en Qdrant: {e}",
+                {"collection_name": collection_name},
+            ) from e
+
+    def _find_symbol_sync(self, collection_name: str, name: str, limit: int) -> list[SymbolMatch]:
+        symbols = models.FieldCondition(
+            key="entity_type",
+            match=models.MatchAny(any=["class", "method", "function", "module_var"]),
+        )
+
+        def named(match: models.Match) -> list[models.Record]:
+            condition = models.FieldCondition(key="entity_name", match=match)
+            return self._scroll_all(collection_name, models.Filter(must=[symbols, condition]))
+
+        records = named(models.MatchValue(value=name))
+        if not records:  # «bind_tools» a secas: vale el método de cualquier clase
+            suffix = f".{name}"
+            records = [
+                r
+                for r in named(models.MatchText(text=suffix))
+                if str((r.payload or {}).get("entity_name", "")).endswith(suffix)
+            ]
+        records.sort(key=lambda r: str((r.payload or {}).get("commit_date", "")), reverse=True)
+
+        matches: list[SymbolMatch] = []
+        seen: set[tuple[str, str]] = set()
+        for record in records:
+            p = record.payload or {}
+            key = (p.get("file_path", ""), p.get("entity_name", ""))
+            if key in seen or len(matches) == limit:
+                continue
+            seen.add(key)
+            members: list[str] = []
+            if p.get("entity_type") == "class":
+                of_class = models.FieldCondition(
+                    key="parent_chunk_id", match=models.MatchValue(value=str(record.id))
+                )
+                children = self._scroll_all(
+                    collection_name,
+                    models.Filter(must=[of_class]),
+                    with_payload=["entity_name", "start_line"],
+                )
+                children.sort(key=lambda r: int((r.payload or {}).get("start_line", 0)))
+                members = [
+                    str((c.payload or {}).get("entity_name", "")).rsplit(".", 1)[-1]
+                    for c in children
+                ]
+            matches.append(
+                SymbolMatch(
+                    entity_name=p.get("entity_name", ""),
+                    entity_type=p.get("entity_type", ""),
+                    canonical_import=p.get("canonical_import", ""),
+                    file_path=p.get("file_path", ""),
+                    start_line=p.get("start_line", 1),
+                    last_updated=p["commit_date"],
+                    pr_number=p.get("pr_number"),
+                    is_deprecated=p.get("is_deprecated", False),
+                    content=p.get("raw_code") or p.get("content", ""),
+                    members=tuple(dict.fromkeys(members)),
+                )
+            )
+        return matches
+
+    async def list_changes(
+        self,
+        collection_name: str,
+        since: datetime,
+        module_prefix: str | None = None,
+        breaking_only: bool = False,
+        limit: int = 20,
+    ) -> list[ChangeSummary]:
+        """PR fusionados desde una fecha, del más reciente al más antiguo."""
+        filters = self._build_filter(
+            SearchFilters(entity_type="diff_hunk", since_date=since, module_prefix=module_prefix)
+        )
+        fields = [
+            "pr_number",
+            "pr_title",
+            "author",
+            "commit_date",
+            "file_path",
+            "breaking_change",
+        ]
+        try:
+            records = await asyncio.to_thread(
+                self._scroll_all, collection_name, filters, with_payload=fields
+            )
+        except Exception as e:
+            raise VectorStoreError(
+                f"Error al listar cambios en Qdrant: {e}", {"collection_name": collection_name}
+            ) from e
+
+        by_pr: dict[int, list[dict[str, Any]]] = {}
+        for record in records:
+            payload = record.payload or {}
+            if payload.get("pr_number"):
+                by_pr.setdefault(int(payload["pr_number"]), []).append(payload)
+        changes = [
+            ChangeSummary(
+                pr_number=number,
+                title=hunks[0].get("pr_title") or "",
+                author=hunks[0].get("author") or "",
+                merged_at=hunks[0]["commit_date"],
+                breaking_change=any(h.get("breaking_change") for h in hunks),
+                files=tuple(sorted({h["file_path"] for h in hunks})),
+            )
+            for number, hunks in by_pr.items()
+        ]
+        if breaking_only:
+            changes = [c for c in changes if c.breaking_change]
+        changes.sort(key=lambda c: (c.merged_at, c.pr_number), reverse=True)
+        return changes[:limit]

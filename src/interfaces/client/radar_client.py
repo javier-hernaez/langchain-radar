@@ -1,8 +1,26 @@
+import urllib.parse
+from datetime import datetime
 from typing import Any, Literal
 
 import httpx
 
+from src.domain.models.catalog import ChangesResponse, SymbolResponse
 from src.domain.models.search import SearchFilters, SearchQuery, SearchResponse
+
+
+def _changes_params(
+    days: int, since: datetime | None, module: str | None, breaking_only: bool, limit: int
+) -> dict[str, str | int | bool]:
+    params: dict[str, str | int | bool] = {
+        "days": days,
+        "breaking_only": breaking_only,
+        "limit": limit,
+    }
+    if since is not None:
+        params["since"] = since.isoformat()
+    if module:
+        params["module"] = module
+    return params
 
 
 class AsyncRadarClient:
@@ -70,6 +88,31 @@ class AsyncRadarClient:
         resp.raise_for_status()
         return SearchResponse.model_validate(resp.json())
 
+    async def get_symbol(self, name: str, limit: int = 5) -> SymbolResponse:
+        """Localiza una clase, método o función por su nombre exacto."""
+        client = self._get_client()
+        resp = await client.get(
+            f"/api/v1/symbols/{urllib.parse.quote(name, safe='')}", params={"limit": limit}
+        )
+        resp.raise_for_status()
+        return SymbolResponse.model_validate(resp.json())
+
+    async def get_changes(
+        self,
+        days: int = 14,
+        since: datetime | None = None,
+        module: str | None = None,
+        breaking_only: bool = False,
+        limit: int = 20,
+    ) -> ChangesResponse:
+        """Lista los PR fusionados desde una fecha, del más reciente al más antiguo."""
+        client = self._get_client()
+        resp = await client.get(
+            "/api/v1/changes", params=_changes_params(days, since, module, breaking_only, limit)
+        )
+        resp.raise_for_status()
+        return ChangesResponse.model_validate(resp.json())
+
     async def get_health(self) -> dict[str, Any]:
         """Consulta el estado de salud de la API y sus componentes."""
         client = self._get_client()
@@ -87,7 +130,7 @@ class AsyncRadarClient:
     async def trigger_reindex(
         self, version_tag: str, admin_token: str | None = None
     ) -> dict[str, Any]:
-        """Dispara una re-indexación Blue/Green en Qdrant."""
+        """Lanza una reindexación; el avance se consulta con `get_sync_status`."""
         token = admin_token or self.admin_token
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         client = self._get_client()
@@ -165,6 +208,31 @@ class RadarClient:
         resp.raise_for_status()
         return SearchResponse.model_validate(resp.json())
 
+    def get_symbol(self, name: str, limit: int = 5) -> SymbolResponse:
+        """Localiza una clase, método o función por su nombre exacto."""
+        client = self._get_client()
+        resp = client.get(
+            f"/api/v1/symbols/{urllib.parse.quote(name, safe='')}", params={"limit": limit}
+        )
+        resp.raise_for_status()
+        return SymbolResponse.model_validate(resp.json())
+
+    def get_changes(
+        self,
+        days: int = 14,
+        since: datetime | None = None,
+        module: str | None = None,
+        breaking_only: bool = False,
+        limit: int = 20,
+    ) -> ChangesResponse:
+        """Lista los PR fusionados desde una fecha, del más reciente al más antiguo."""
+        client = self._get_client()
+        resp = client.get(
+            "/api/v1/changes", params=_changes_params(days, since, module, breaking_only, limit)
+        )
+        resp.raise_for_status()
+        return ChangesResponse.model_validate(resp.json())
+
     def get_health(self) -> dict[str, Any]:
         """Consulta el estado de salud de la API."""
         client = self._get_client()
@@ -180,7 +248,7 @@ class RadarClient:
         return resp.json()  # type: ignore[no-any-return]
 
     def trigger_reindex(self, version_tag: str, admin_token: str | None = None) -> dict[str, Any]:
-        """Dispara una re-indexación Blue/Green en Qdrant."""
+        """Lanza una reindexación; el avance se consulta con `get_sync_status`."""
         token = admin_token or self.admin_token
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         client = self._get_client()

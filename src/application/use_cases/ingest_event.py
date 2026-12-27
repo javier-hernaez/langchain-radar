@@ -11,7 +11,7 @@ from src.application.splitters.diff_splitter import GitDiffSplitter
 from src.application.splitters.mdx_parser import MDXParser
 from src.application.splitters.source_chunker import SourceFileChunker
 from src.domain.models.chunk import CodeChunk, DocChunk
-from src.domain.models.events import CommitFileChange
+from src.domain.models.events import CommitFileChange, is_breaking_pr, split_renames
 from src.domain.models.state import SyncCheckpoint
 from src.domain.ports.embedder import EmbeddingEngine
 from src.domain.ports.event_queue import EventQueue
@@ -102,17 +102,11 @@ class IngestEventUseCase:
 
     @staticmethod
     def _is_breaking(pr_data: dict[str, Any]) -> bool:
-        title = str(pr_data.get("title") or "").lower()
-        body = str(pr_data.get("body") or "").lower()
         labels = [
-            str(lbl.get("name", "")).lower()
-            for lbl in pr_data.get("labels") or []
-            if isinstance(lbl, dict)
+            str(lbl.get("name", "")) for lbl in pr_data.get("labels") or [] if isinstance(lbl, dict)
         ]
-        return (
-            "breaking change" in title
-            or "breaking change" in body
-            or any("breaking" in lbl for lbl in labels)
+        return is_breaking_pr(
+            str(pr_data.get("title") or ""), str(pr_data.get("body") or ""), labels
         )
 
     async def _ack(self, stream_name: str, group_name: str, message_id: str) -> None:
@@ -187,7 +181,7 @@ class IngestEventUseCase:
         metrics = get_metrics()
 
         with metrics.measure_time("pipeline_processing_time_seconds", labels={"phase": "chunk"}):
-            for file_change in files:
+            for file_change in split_renames(files):
                 file_path = file_change.file_path
 
                 if self._shallow_git.is_excluded_file(file_path):
@@ -196,24 +190,13 @@ class IngestEventUseCase:
                 if not any(file_path.startswith(prefix) for prefix in target_prefixes):
                     continue
 
-                # 1. Tombstoning de archivos eliminados
-                if file_change.status == "REMOVED":
-                    logger.info("Aplicando tombstoning para archivo eliminado: %s", file_path)
-                    await self._vector_repo.delete_by_file_path(collection_name, file_path)
-                    continue
-
-                # Un renombrado deja huérfanos los vectores de la ruta anterior
-                if file_change.status == "RENAMED" and file_change.previous_filename:
-                    await self._vector_repo.delete_by_file_path(
-                        collection_name, file_change.previous_filename
-                    )
-
-                # 2. Idempotencia a nivel de archivo: borrar vectores previos antes de reinsertar
+                # 1. Retirar la versión anterior antes de reinsertar (o para siempre, si se ha borrado)
                 await self._vector_repo.delete_by_file_path(collection_name, file_path)
 
-                # 3. Particionado estructural sobre el contenido completo en el commit de merge
+                # 2. Particionado estructural sobre el contenido completo en el commit de merge
                 if (
-                    self._source_host is not None
+                    file_change.status != "REMOVED"
+                    and self._source_host is not None
                     and real_merge_sha
                     and self._chunker.supports(file_path)
                 ):
@@ -234,7 +217,7 @@ class IngestEventUseCase:
                             )
                         )
 
-                # 4. Particionado de Diff Semántico (Hunks)
+                # 3. Particionado de Diff Semántico (Hunks), también el de un fichero borrado
                 if file_change.patch:
                     chunks_to_persist.extend(
                         self._diff_splitter.parse_patch_hunks(
@@ -246,14 +229,15 @@ class IngestEventUseCase:
                             pr_number=pr_number,
                             pr_title=pr_title,
                             author=pr_author,
+                            breaking_change=is_breaking,
                         )
                     )
 
         if chunks_to_persist:
-            # 5. Guardar en Capa Silver (Delta Lake)
+            # 4. Guardar en Capa Silver (Delta Lake)
             await self._silver_storage.append_chunks(chunks_to_persist)
 
-            # 6. Generar embeddings (fuera del event loop) y hacer Upsert en Gold (Qdrant)
+            # 5. Generar embeddings (fuera del event loop) y hacer Upsert en Gold (Qdrant)
             with metrics.measure_time(
                 "pipeline_processing_time_seconds", labels={"phase": "embed"}
             ):
@@ -293,7 +277,7 @@ class IngestEventUseCase:
                 )
             )
 
-        # 7. Confirmar mensaje en el Consumer Group de Redis Streams (XACK)
+        # 6. Confirmar mensaje en el Consumer Group de Redis Streams (XACK)
         await self._ack(stream_name, group_name, message_id)
 
         return True

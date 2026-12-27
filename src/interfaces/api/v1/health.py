@@ -1,17 +1,21 @@
+import asyncio
 import hmac
 import logging
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from config.settings import Settings, get_settings
+from src.application.use_cases.reindex import ReindexUseCase
+from src.domain.exceptions import DomainError
 from src.domain.ports.state_store import StateStore
 from src.domain.ports.vector_store import VectorRepository
 from src.infrastructure.state.redis_state import RedisStateStore
 from src.infrastructure.vector.qdrant_adapter import QdrantVectorAdapter
+from src.interfaces.api.v1.search import get_embedding_engine
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +23,7 @@ router = APIRouter(prefix="/api/v1", tags=["Ops & Governance"])
 
 _vector_repo: VectorRepository | None = None
 _state_store: StateStore | None = None
+_reindex_use_case: ReindexUseCase | None = None
 
 
 def get_vector_repo() -> VectorRepository:
@@ -45,34 +50,92 @@ def set_health_state_store(store: StateStore | None) -> None:
     _state_store = store
 
 
+def get_reindex_use_case() -> ReindexUseCase:
+    if _reindex_use_case is not None:
+        return _reindex_use_case
+    embedder = get_embedding_engine()
+    # La colección nueva se crea con la dimensión del modelo configurado, no con la de la anterior
+    return ReindexUseCase(QdrantVectorAdapter(dimension=embedder.dimension), embedder)
+
+
+def set_reindex_use_case(use_case: ReindexUseCase | None) -> None:
+    global _reindex_use_case
+    _reindex_use_case = use_case
+
+
 class HealthResponse(BaseModel):
     status: str
     timestamp: datetime
     components: dict[str, str]
 
 
+class ReindexStatus(BaseModel):
+    status: Literal["running", "completed", "failed"]
+    collection: str
+    started_at: datetime
+    finished_at: datetime | None = None
+    previous_collection: str | None = None
+    chunks_copied: int = 0
+    error: str | None = None
+
+
 class SyncStatusResponse(BaseModel):
     active_collection: str
+    resolved_collection: str | None = Field(
+        default=None, description="Colección real que hay detrás del alias"
+    )
     stream_key: str
     environment: str
     timestamp: datetime
     last_commit_sha: str | None = None
     last_synced_at: datetime | None = None
     total_processed_prs: int = 0
+    reindex: ReindexStatus | None = Field(
+        default=None, description="Última reindexación lanzada desde esta API"
+    )
 
 
 class ReindexRequest(BaseModel):
     new_version_tag: str = Field(
-        description="Tag identificador de la nueva versión o modelo de embedding"
+        pattern=r"^[A-Za-z0-9_-]{1,40}$",
+        description="Tag identificador de la nueva versión o modelo de embedding",
     )
 
 
-class ReindexResponse(BaseModel):
-    status: str
-    previous_collection: str
-    active_collection: str
-    alias: str
-    switched_at: datetime
+# Estado y tarea de la reindexación en curso. La tarea se guarda para que no la recoja el recolector
+_reindex_status: ReindexStatus | None = None
+_reindex_task: asyncio.Task[None] | None = None
+
+
+async def _run_reindex(use_case: ReindexUseCase, alias: str, status_: ReindexStatus) -> None:
+    """Reindexa en segundo plano y deja el resultado a la vista en /status/sync."""
+    global _reindex_status
+    try:
+        summary = await use_case.execute(active=alias, new_collection=status_.collection)
+    except Exception as e:
+        logger.exception("La reindexación hacia '%s' ha fallado", status_.collection)
+        _reindex_status = status_.model_copy(
+            update={
+                "status": "failed",
+                "finished_at": datetime.now(UTC),
+                "error": e.message if isinstance(e, DomainError) else type(e).__name__,
+            }
+        )
+        return
+    logger.info(
+        "Alias '%s' apunta ahora a '%s' (%d fragmentos)",
+        alias,
+        summary.new_collection,
+        summary.chunks_copied,
+    )
+    _reindex_status = status_.model_copy(
+        update={
+            "status": "completed",
+            "finished_at": datetime.now(UTC),
+            "previous_collection": summary.previous_collection,
+            "chunks_copied": summary.chunks_copied,
+        }
+    )
 
 
 def verify_admin_token(
@@ -122,6 +185,7 @@ async def check_health() -> HealthResponse:
 async def get_sync_status(
     settings: Annotated[Settings, Depends(get_settings)],
     state_store: Annotated[StateStore, Depends(get_state_store)],
+    vector_repo: Annotated[VectorRepository, Depends(get_vector_repo)],
 ) -> SyncStatusResponse:
     """Consulta la colección activa y el estado del stream de ingesta."""
     last_commit_sha: str | None = None
@@ -139,57 +203,56 @@ async def get_sync_status(
     except Exception as e:
         logger.warning("No se pudo obtener información detallada del state_store: %s", e)
 
+    resolved: str | None = None
+    try:
+        resolved = await vector_repo.resolve_collection(settings.qdrant_collection_active)
+    except DomainError as e:
+        logger.warning("No se pudo consultar la colección activa: %s", e)
+
     return SyncStatusResponse(
         active_collection=settings.qdrant_collection_active,
+        resolved_collection=resolved,
         stream_key=settings.redis_stream_key,
         environment=settings.app_env,
         timestamp=datetime.now(UTC),
         last_commit_sha=last_commit_sha,
         last_synced_at=last_synced_at,
         total_processed_prs=total_prs,
+        reindex=_reindex_status,
     )
 
 
 @router.post(
     "/admin/reindex",
-    response_model=ReindexResponse,
-    summary="Disparo de Re-indexación y Swap Blue/Green Zero-Downtime",
-    description="Crea una colección staging en Qdrant y ejecuta un cambio de alias atómico sin tiempo de inactividad.",
+    response_model=ReindexStatus,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Reindexar en una colección nueva sin cortar las búsquedas",
+    description=(
+        "Vuelve a calcular los vectores de todo el índice en segundo plano y cambia el alias al acabar. "
+        "El avance se consulta en `/api/v1/status/sync`."
+    ),
     dependencies=[Depends(verify_admin_token)],
 )
 async def trigger_reindex(
     request: ReindexRequest,
     settings: Annotated[Settings, Depends(get_settings)],
-    vector_repo: Annotated[VectorRepository, Depends(get_vector_repo)],
-) -> ReindexResponse:
-    """Ejecuta una migración atómica Blue/Green cambiando el alias langchain_radar_active."""
-    alias_name = settings.qdrant_collection_active
-    staging_collection = f"{settings.qdrant_collection_prefix}_{request.new_version_tag}"
-
-    # 1. Crear colección staging
-    await vector_repo.ensure_collection(staging_collection)
-
-    # 2. Transición atómica de alias en Qdrant
-    now = datetime.now(UTC)
-    await vector_repo.switch_alias(
-        alias_name=alias_name,
-        target_collection=staging_collection,
-        old_collection=None,
+    use_case: Annotated[ReindexUseCase, Depends(get_reindex_use_case)],
+) -> ReindexStatus:
+    """Lanza la reindexación si no hay otra en marcha."""
+    global _reindex_status, _reindex_task
+    if _reindex_task is not None and not _reindex_task.done():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Ya hay una reindexación en marcha"
+        )
+    _reindex_status = ReindexStatus(
+        status="running",
+        collection=f"{settings.qdrant_collection_prefix}_{request.new_version_tag}",
+        started_at=datetime.now(UTC),
     )
-
-    logger.info(
-        "Alias Blue/Green '%s' actualizado con éxito a la colección '%s'",
-        alias_name,
-        staging_collection,
+    _reindex_task = asyncio.create_task(
+        _run_reindex(use_case, settings.qdrant_collection_active, _reindex_status)
     )
-
-    return ReindexResponse(
-        status="swapped_successfully",
-        previous_collection="previous_active",
-        active_collection=staging_collection,
-        alias=alias_name,
-        switched_at=now,
-    )
+    return _reindex_status
 
 
 @router.get(

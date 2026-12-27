@@ -11,9 +11,7 @@ from src.infrastructure.security.secret_scrubber import SecretScrubber
 logger = logging.getLogger(__name__)
 
 HUNK_HEADER_REGEX = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: ?(.*))?$")
-BREAKING_PATTERN_REGEX = re.compile(
-    r"(?i)\b(breaking[\s_-]?change|feat!|fix!|refactor!|deprecated)\b"
-)
+BREAKING_PATTERN_REGEX = re.compile(r"(?i)\b(breaking[\s_-]?change|deprecated)\b")
 
 
 class GitDiffSplitter:
@@ -39,6 +37,7 @@ class GitDiffSplitter:
         pr_number: int | None = None,
         pr_title: str | None = None,
         author: str = "unknown",
+        breaking_change: bool = False,
     ) -> list[CodeChunk]:
         """Fragmenta un patch unificado en chunks atómicos correspondientes a cada Hunk."""
         if not patch_content or not patch_content.strip():
@@ -66,7 +65,8 @@ class GitDiffSplitter:
                             current_lines,
                         )
                     )
-                new_start = int(match.group(3))
+                # Al borrar un fichero la cabecera es «+0,0», y las líneas se cuentan desde 1
+                new_start = max(1, int(match.group(3)))
                 new_count = int(match.group(4) or "1")
                 current_start_line = new_start
                 current_end_line = new_start + max(1, new_count) - 1
@@ -83,17 +83,17 @@ class GitDiffSplitter:
         if not hunks:
             hunks.append((1, len(lines), "patch", lines))
 
-        is_breaking = False
-        if pr_title and BREAKING_PATTERN_REGEX.search(pr_title):
-            is_breaking = True
+        is_breaking = breaking_change or bool(BREAKING_PATTERN_REGEX.search(pr_title or ""))
 
         chunks: list[CodeChunk] = []
 
         for start_line, end_line, context_header, hunk_lines in hunks:
             raw_hunk_text = "\n".join(hunk_lines)
 
-            # Si el hunk contiene palabras clave de breaking change en comentarios o código
-            hunk_breaking = is_breaking or bool(BREAKING_PATTERN_REGEX.search(raw_hunk_text))
+            # Solo cuentan las líneas añadidas: un «deprecated» que ya estaba alrededor, o que se quita,
+            # no es un cambio que rompa nada
+            added = "\n".join(line for line in hunk_lines if line.startswith("+"))
+            hunk_breaking = is_breaking or bool(BREAKING_PATTERN_REGEX.search(added))
 
             # Resolver ruta canónica e importación si es un archivo Python
             canonical_import = ""
@@ -122,7 +122,10 @@ class GitDiffSplitter:
             content_hash = hashlib.sha256(raw_hunk_text.encode("utf-8")).hexdigest()
 
             metadata = ChunkMetadata(
-                chunk_id=uuid.uuid4(),
+                # El mismo hunk del mismo commit es siempre el mismo punto: repetir un PR no lo duplica
+                chunk_id=uuid.uuid5(
+                    uuid.NAMESPACE_URL, f"{commit_sha}:{file_path}:{start_line}:{content_hash}"
+                ),
                 parent_chunk_id=None,
                 file_path=file_path,
                 canonical_import=canonical_import,

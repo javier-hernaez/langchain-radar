@@ -83,6 +83,24 @@ def test_diff_splitter_breaking_change_detection() -> None:
     assert chunks2[0].metadata.breaking_change is True
 
 
+def test_a_deprecation_that_was_already_there_is_not_a_breaking_change() -> None:
+    patch = (
+        "@@ -1,4 +1,4 @@\n"
+        ' @deprecated(since="0.1", removal="2.0")\n'
+        "-# deprecated: use other()\n"
+        "+@override\n"
+        " def method(self): ...\n"
+    )
+    chunks = GitDiffSplitter().parse_patch_hunks(
+        file_path="core.py",
+        patch_content=patch,
+        commit_sha="c" * 40,
+        commit_date=datetime.now(UTC),
+        pr_title="chore(core): add @override annotations",
+    )
+    assert [chunk.metadata.breaking_change for chunk in chunks] == [False]
+
+
 def test_diff_splitter_secret_scrubbing_and_fallback() -> None:
     splitter = GitDiffSplitter()
     now = datetime.now(UTC)
@@ -112,3 +130,15 @@ def test_diff_splitter_secret_scrubbing_and_fallback() -> None:
     assert len(fallback_chunks) == 1
     assert fallback_chunks[0].start_line == 1
     assert fallback_chunks[0].metadata.entity_name == "README.md#1-2"
+
+
+def test_hunk_of_a_deleted_file_is_kept() -> None:
+    patch = "@@ -1,2 +0,0 @@\n-def old() -> None:\n-    return None"
+    [chunk] = GitDiffSplitter().parse_patch_hunks(
+        file_path="libs/core/old.py",
+        patch_content=patch,
+        commit_sha="a" * 40,
+        commit_date=datetime.now(UTC),
+    )
+    assert (chunk.start_line, chunk.end_line) == (1, 1)
+    assert "-def old()" in chunk.raw_code

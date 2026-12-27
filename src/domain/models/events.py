@@ -1,7 +1,21 @@
+import re
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+# «feat!: …» o «fix(core)!: …», la marca de Conventional Commits
+_BREAKING_TITLE = re.compile(r"^\s*\w+(?:\([^)]*\))?!:")
+
+
+def is_breaking_pr(title: str, body: str, labels: Iterable[str]) -> bool:
+    """Indica si un PR avisa en su título, su texto o sus etiquetas de que rompe compatibilidad."""
+    return (
+        bool(_BREAKING_TITLE.match(title))
+        or "breaking change" in f"{title}\n{body}".lower()
+        or any("breaking" in label.lower() for label in labels)
+    )
 
 
 class CommitFileChange(BaseModel):
@@ -20,6 +34,16 @@ class CommitFileChange(BaseModel):
     previous_filename: str | None = Field(
         default=None, description="Nombre anterior si fue renombrado"
     )
+
+
+def split_renames(files: Iterable[CommitFileChange]) -> list[CommitFileChange]:
+    """Añade, delante de cada fichero renombrado, el borrado de su ruta anterior."""
+    result: list[CommitFileChange] = []
+    for f in files:
+        if f.status == "RENAMED" and f.previous_filename:
+            result.append(CommitFileChange(file_path=f.previous_filename, status="REMOVED"))
+        result.append(f)
+    return result
 
 
 class PRMergedPayload(BaseModel):
