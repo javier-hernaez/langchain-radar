@@ -35,7 +35,7 @@ async def test_cli_run_backfill() -> None:
             files_processed=10,
             chunks_created=25,
             chunks_indexed=25,
-            chunks_skipped_by_hash=0,
+            files_already_newer=0,
             duration_seconds=1.2,
         )
         mock_use_case_cls.return_value = mock_instance

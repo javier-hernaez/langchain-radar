@@ -12,7 +12,8 @@ modelo.
    hay un `backfill` que recorre los PR antiguos.
 2. **Worker.** Lee la cola, pide a la API de GitHub los ficheros del PR tal como quedaron en el commit
    de merge y guarda el JSON original en MinIO. Los mensajes que se quedan a medias se recuperan con
-   `XAUTOCLAIM`; los que fallan varias veces van a `<stream>_dlq`.
+   `XAUTOCLAIM`; los que fallan varias veces van a `<stream>_dlq`. De cada fichero solo se conserva la
+   última versión, y lo que se borra o se renombra desaparece del índice; los diffs se guardan todos.
 3. **Troceado.** El Python se parte por el árbol sintáctico: cada clase queda como un fragmento «padre»
    con su esqueleto y cada método como «hijo» enlazado a ella. Los `.mdx` de la documentación se parten
    por secciones y los diffs por bloques. Antes de indexar se quitan los secretos que encajen con las

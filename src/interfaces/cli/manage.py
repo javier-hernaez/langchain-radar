@@ -65,7 +65,7 @@ async def run_backfill(args: argparse.Namespace) -> None:
     logger.info("Archivos analizados: %d", summary.files_processed)
     logger.info("Chunks generados: %d", summary.chunks_created)
     logger.info("Chunks indexados en Qdrant: %d", summary.chunks_indexed)
-    logger.info("Chunks omitidos por Content Hash: %d", summary.chunks_skipped_by_hash)
+    logger.info("Ficheros ya indexados en una versión posterior: %d", summary.files_already_newer)
     logger.info("Tiempo total: %.2f segundos", summary.duration_seconds)
 
 

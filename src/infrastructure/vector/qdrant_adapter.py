@@ -168,6 +168,23 @@ class QdrantVectorAdapter(VectorRepository):
             ],
         )
 
+    async def indexed_at(self, collection_name: str, file_path: str) -> datetime | None:
+        """Fecha del commit de la versión indexada de un fichero, o None si no está."""
+        try:
+            records = await asyncio.to_thread(
+                self._scroll_all,
+                collection_name,
+                self._version_filter(file_path),
+                with_payload=["commit_date"],
+            )
+        except Exception as e:
+            raise VectorStoreError(
+                f"Error al consultar la versión de '{file_path}' en Qdrant: {e}",
+                {"collection_name": collection_name, "file_path": file_path},
+            ) from e
+        dates = [datetime.fromisoformat(r.payload["commit_date"]) for r in records if r.payload]
+        return max(dates, default=None)
+
     def _build_filter(self, filters: SearchFilters | None) -> models.Filter | None:
         if not filters:
             return None

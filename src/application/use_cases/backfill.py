@@ -8,9 +8,11 @@ from datetime import UTC, datetime
 from config.settings import Settings, get_settings
 from src.application.splitters.ast_python import ASTPythonSplitter
 from src.application.splitters.canonical_resolver import CanonicalImportResolver
+from src.application.splitters.diff_splitter import GitDiffSplitter
 from src.application.splitters.mdx_parser import MDXParser
 from src.application.splitters.source_chunker import SourceFileChunker
 from src.domain.models.chunk import CodeChunk, DocChunk
+from src.domain.models.events import CommitFileChange, PRMergedPayload, split_renames
 from src.domain.models.state import SyncCheckpoint
 from src.domain.ports.embedder import EmbeddingEngine
 from src.domain.ports.object_store import BronzeStorage, SilverStorage
@@ -25,6 +27,8 @@ logger = logging.getLogger(__name__)
 
 # Descargas concurrentes máximas de contenidos de ficheros por PR
 _MAX_CONCURRENT_FETCHES = 8
+# Ficheros por PR que devuelve la consulta GraphQL: si llega al tope, puede haber más
+_GRAPHQL_FILES_LIMIT = 100
 
 
 @dataclass(frozen=True)
@@ -47,7 +51,7 @@ class BackfillSummary:
     files_processed: int
     chunks_created: int
     chunks_indexed: int
-    chunks_skipped_by_hash: int
+    files_already_newer: int
     duration_seconds: float
 
 
@@ -65,6 +69,7 @@ class BackfillUseCase:
         shallow_git: ShallowGitEngine | None = None,
         ast_splitter: ASTPythonSplitter | None = None,
         mdx_parser: MDXParser | None = None,
+        diff_splitter: GitDiffSplitter | None = None,
         resolver: CanonicalImportResolver | None = None,
         scrubber: SecretScrubber | None = None,
         state_store: StateStore | None = None,
@@ -84,15 +89,53 @@ class BackfillUseCase:
             resolver=self._resolver, scrubber=self._scrubber
         )
         self._mdx_parser = mdx_parser or MDXParser(scrubber=self._scrubber)
+        self._diff_splitter = diff_splitter or GitDiffSplitter(
+            resolver=self._resolver, scrubber=self._scrubber
+        )
         self._chunker = SourceFileChunker(self._ast_splitter, self._mdx_parser, self._resolver)
         self._settings = settings or get_settings()
 
-    def _is_candidate(self, path: str, target_prefixes: tuple[str, ...]) -> bool:
-        return (
-            not self._shallow_git.is_excluded_file(path)
-            and any(path.startswith(prefix) for prefix in target_prefixes)
-            and self._chunker.supports(path)
+    def _in_scope(self, path: str, target_prefixes: tuple[str, ...]) -> bool:
+        return not self._shallow_git.is_excluded_file(path) and any(
+            path.startswith(prefix) for prefix in target_prefixes
         )
+
+    async def _changed_files(
+        self, owner: str, repo: str, pr: PRMergedPayload, target_prefixes: tuple[str, ...]
+    ) -> list[CommitFileChange]:
+        """Ficheros del PR que interesan, con su diff y contando un renombrado como borrar y añadir.
+
+        GraphQL no da ninguna de las dos cosas, así que se piden aparte, pero solo para los PR que tocan
+        las carpetas indexadas.
+        """
+        listed = pr.files_changed
+        # De un renombrado no se sabe aún si el nombre antiguo estaba en una carpeta indexada
+        if len(listed) < _GRAPHQL_FILES_LIMIT and not any(
+            f.status == "RENAMED" or self._in_scope(f.file_path, target_prefixes) for f in listed
+        ):
+            return []
+        files = await self._source_host.fetch_pr_files(owner, repo, pr.pr_number)
+        return [
+            f
+            for f in split_renames(files or listed)
+            if self._in_scope(f.file_path, target_prefixes)
+        ]
+
+    async def _last_change(
+        self, collection: str, path: str, retired: dict[str, datetime]
+    ) -> datetime | None:
+        """Último cambio conocido de una ruta: la versión indexada o el PR que la quitó."""
+        dates = [await self._vector_repo.indexed_at(collection, path), retired.get(path)]
+        return max((d for d in dates if d is not None), default=None)
+
+    async def _retire(
+        self, collection: str, path: str, merged_at: datetime, retired: dict[str, datetime]
+    ) -> None:
+        """Quita del índice una ruta que dejó de existir, salvo que un PR posterior la recuperase."""
+        last = await self._last_change(collection, path, retired)
+        if last is None or last <= merged_at:
+            await self._vector_repo.delete_by_file_path(collection, path)
+            retired[path] = merged_at
 
     async def _fetch_contents(
         self, owner: str, repo: str, paths: list[str], ref: str
@@ -120,20 +163,25 @@ class BackfillUseCase:
         files_processed = 0
         chunks_created = 0
         chunks_indexed = 0
-        chunks_skipped_by_hash = 0
+        files_already_newer = 0
 
         cursor: str | None = None
         previously_processed = 0
+        # Los PR llegan del más nuevo al más antiguo: sin esto, uno antiguo resucitaría lo ya borrado
+        retired: dict[str, datetime] = {}
         if self._state_store:
             saved_cp = await self._state_store.get_checkpoint("backfill_cursor")
             if saved_cp:
                 previously_processed = saved_cp.total_processed_items
+                retired = {
+                    path: datetime.fromisoformat(date)
+                    for path, date in saved_cp.metadata.get("retired", {}).items()
+                }
                 if saved_cp.cursor:
                     cursor = saved_cp.cursor
                     logger.info("Reanudando backfill desde cursor guardado: %s", cursor)
 
         has_next = True
-        seen_hashes: set[str] = set()
 
         while has_next and prs_processed < request.max_prs:
             fetch_size = min(20, request.max_prs - prs_processed)
@@ -164,14 +212,37 @@ class BackfillUseCase:
 
                 pr_chunks: list[CodeChunk | DocChunk] = []
 
-                # 2. Descargar el contenido completo de cada fichero en el commit de merge.
+                # 2. Elegir qué ficheros se indexan y quitar los que el PR borró o renombró
+                changed = await self._changed_files(owner, repo, pr, request.target_prefixes)
+                candidates: list[CommitFileChange] = []
+                for fc in changed:
+                    if fc.status == "REMOVED":
+                        await self._retire(target_collection, fc.file_path, pr.merged_at, retired)
+                    elif self._chunker.supports(fc.file_path):
+                        last = await self._last_change(target_collection, fc.file_path, retired)
+                        if last is not None and last > pr.merged_at:
+                            files_already_newer += 1
+                        else:
+                            candidates.append(fc)
+
+                    # El diff es historial: se guarda aunque el fichero haya cambiado después
+                    if fc.patch:
+                        pr_chunks.extend(
+                            self._diff_splitter.parse_patch_hunks(
+                                file_path=fc.file_path,
+                                patch_content=fc.patch,
+                                commit_sha=pr.merge_commit_sha,
+                                commit_date=pr.merged_at,
+                                release_version="main",
+                                pr_number=pr.pr_number,
+                                pr_title=pr.title,
+                                author=pr.author,
+                                breaking_change=pr.is_breaking_change,
+                            )
+                        )
+
+                # 3. Descargar el contenido completo de cada fichero en el commit de merge.
                 #    El patch (diff) no es código Python/Markdown válido para el particionado.
-                candidates = [
-                    fc
-                    for fc in pr.files_changed
-                    if fc.status != "REMOVED"
-                    and self._is_candidate(fc.file_path, request.target_prefixes)
-                ]
                 contents = await self._fetch_contents(
                     owner, repo, [fc.file_path for fc in candidates], pr.merge_commit_sha
                 )
@@ -180,6 +251,9 @@ class BackfillUseCase:
                     if not content or not content.strip():
                         continue
                     files_processed += 1
+                    await self._vector_repo.delete_by_file_path(
+                        target_collection, file_change.file_path
+                    )
                     pr_chunks.extend(
                         self._chunker.chunk(
                             file_path=file_change.file_path,
@@ -196,22 +270,12 @@ class BackfillUseCase:
                 chunks_created += len(pr_chunks)
 
                 if pr_chunks:
-                    # 3. Persistir en Silver (Delta Lake)
+                    # 4. Persistir en Silver (Delta Lake)
                     await self._silver_storage.append_chunks(pr_chunks)
 
-                    # 4. Filtrar por content_hash para evitar recalcular embeddings (60-80% ahorro)
-                    to_embed: list[CodeChunk | DocChunk] = []
-                    for ch in pr_chunks:
-                        h = ch.metadata.content_hash
-                        if h in seen_hashes:
-                            chunks_skipped_by_hash += 1
-                        else:
-                            seen_hashes.add(h)
-                            to_embed.append(ch)
-
                     # 5. Generar embeddings y hacer Upsert por lotes en Gold (Qdrant)
-                    for i in range(0, len(to_embed), request.batch_size):
-                        batch = to_embed[i : i + request.batch_size]
+                    for i in range(0, len(pr_chunks), request.batch_size):
+                        batch = pr_chunks[i : i + request.batch_size]
                         texts = [c.content for c in batch]
 
                         # Inferencia CPU fuera del event loop
@@ -243,7 +307,10 @@ class BackfillUseCase:
                         cursor=cursor,
                         last_synced_at=datetime.now(UTC),
                         total_processed_items=previously_processed + prs_processed,
-                        metadata={"collection": target_collection},
+                        metadata={
+                            "collection": target_collection,
+                            "retired": {path: d.isoformat() for path, d in retired.items()},
+                        },
                     )
                 )
 
@@ -253,6 +320,6 @@ class BackfillUseCase:
             files_processed=files_processed,
             chunks_created=chunks_created,
             chunks_indexed=chunks_indexed,
-            chunks_skipped_by_hash=chunks_skipped_by_hash,
+            files_already_newer=files_already_newer,
             duration_seconds=duration,
         )

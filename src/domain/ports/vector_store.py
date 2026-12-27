@@ -58,6 +58,10 @@ class VectorRepository(Protocol):
         """Cambio atómico de alias de colección para migraciones Blue/Green con zero-downtime."""
         ...
 
+    async def indexed_at(self, collection_name: str, file_path: str) -> datetime | None:
+        """Fecha del commit de la versión indexada de un fichero, o None si no está."""
+        ...
+
     async def resolve_collection(self, name: str) -> str | None:
         """Colección real que hay detrás de un nombre o alias, o None si no existe."""
         ...
