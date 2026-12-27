@@ -4,19 +4,32 @@ from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
-# Expresiones regulares basadas en especificaciones oficiales de Gitleaks
+# Expresiones regulares basadas en especificaciones oficiales de Gitleaks. Sin longitud máxima: con ella, de
+# una clave más larga de lo previsto se quedaría en el texto el final, o entera
 SECRET_PATTERNS: dict[str, re.Pattern[str]] = {
-    "openai_api_key": re.compile(r"\b(sk-[a-zA-Z0-9]{20,48}|sk-proj-[a-zA-Z0-9_-]{20,80})\b"),
-    "github_pat": re.compile(r"\b(ghp_[a-zA-Z0-9]{30,40}|github_pat_[a-zA-Z0-9_]{82})\b"),
-    "aws_access_key": re.compile(r"\b(AKIA[0-9A-Z]{16})\b"),
-    "jwt_token": re.compile(
-        r"\b(eyJ[a-zA-Z0-9_-]{10,}\.eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,})\b"
+    "openai_api_key": re.compile(
+        r"\bsk-(?:(?:proj|svcacct|admin)-[a-zA-Z0-9_-]{20,}|[a-zA-Z0-9]{20,})"
     ),
+    "anthropic_api_key": re.compile(r"\bsk-ant-[a-zA-Z0-9_-]{20,}"),
+    "langsmith_api_key": re.compile(r"\blsv2_(?:pt|sk)_[a-zA-Z0-9_]{20,}"),
+    "huggingface_token": re.compile(r"\bhf_[a-zA-Z0-9]{30,}"),
+    "google_api_key": re.compile(r"\bAIza[a-zA-Z0-9_-]{35}"),
+    "github_pat": re.compile(r"\b(?:gh[pousr]_[a-zA-Z0-9]{30,}|github_pat_[a-zA-Z0-9_]{40,})"),
+    "gitlab_pat": re.compile(r"\bglpat-[a-zA-Z0-9_.-]{20,}"),
+    "pypi_token": re.compile(r"\bpypi-[a-zA-Z0-9_-]{50,}"),
+    "npm_token": re.compile(r"\bnpm_[a-zA-Z0-9]{36,}"),
+    "aws_access_key": re.compile(r"\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b"),
+    "stripe_key": re.compile(r"\b[rs]k_live_[a-zA-Z0-9]{20,}"),
+    "jwt_token": re.compile(r"\beyJ[a-zA-Z0-9_-]{10,}\.eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}"),
+    # Hasta el final si el texto se corta antes, como en un diff
     "pem_private_key": re.compile(
-        r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----[\s\S]+?-----END (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"
+        r"-----BEGIN (?:[A-Z]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----[\s\S]{0,8000}?"
+        r"(?:-----END (?:[A-Z]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----|\Z)"
     ),
-    "slack_token": re.compile(r"\b(xox[baprs]-[0-9a-zA-Z]{10,48})\b"),
-    "anthropic_api_key": re.compile(r"\b(sk-ant-[a-zA-Z0-9_-]{20,80})\b"),
+    "slack_token": re.compile(r"\bx(?:ox[abeoprs]|app)-[a-zA-Z0-9-]{10,}"),
+    "slack_webhook": re.compile(
+        r"https://hooks\.slack\.com/(?:services|workflows|triggers)/[a-zA-Z0-9/_-]{20,}"
+    ),
 }
 
 
@@ -49,6 +62,8 @@ class SecretScrubber:
             matches = pattern.findall(clean_text)
             if matches:
                 detected_types.append(secret_name)
+                # Solo el tipo y cuántas hay, nunca la clave
+                # nosemgrep: python-logger-credential-disclosure
                 logger.warning(
                     "Secreto detectado y sanitizado pre-ingesta: tipo=%s, coincidencias=%d",
                     secret_name,
