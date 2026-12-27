@@ -1,0 +1,9 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Claves inventadas de las pruebas del limpiador de secretos"
+condition = "AND"
+paths = ['''tests/unit/test_(ast_splitter|diff_splitter|secret_scrubber)\.py$''']
+regexTarget = "match"
+regexes = ['''1234567890''']

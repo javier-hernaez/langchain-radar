@@ -73,17 +73,15 @@ class IngestEventUseCase:
         self._chunker = SourceFileChunker(self._ast_splitter, self._mdx_parser, self._resolver)
         self._settings = settings or get_settings()
 
-    def _repo_coordinates(self, event_data: dict[str, Any]) -> tuple[str, str]:
-        """Extrae owner/repo del payload del webhook, con fallback a la configuración."""
+    def _foreign_repository(self, event_data: dict[str, Any]) -> str | None:
+        """Repositorio del evento, si no es el que se indexa."""
         payload = event_data.get("payload")
         repository = event_data.get("repository") or (
             payload.get("repository") if isinstance(payload, dict) else None
         )
-        full_name = (repository or {}).get("full_name") or ""
-        if "/" in full_name:
-            owner, repo = full_name.split("/", 1)
-            return owner, repo
-        return self._settings.github_repo_owner, self._settings.github_repo_name
+        full_name = str((repository or {}).get("full_name") or "")
+        indexed = f"{self._settings.github_repo_owner}/{self._settings.github_repo_name}"
+        return full_name if full_name and full_name.lower() != indexed.lower() else None
 
     @staticmethod
     def _files_from_payload(raw_files: list[dict[str, Any]]) -> list[CommitFileChange]:
@@ -147,10 +145,17 @@ class IngestEventUseCase:
             await self._ack(stream_name, group_name, message_id)
             return True
 
+        owner, repo = self._settings.github_repo_owner, self._settings.github_repo_name
+        # Lo que se indexa acaba delante de un asistente: no vale el código de cualquier otro sitio
+        foreign = self._foreign_repository(event_data)
+        if foreign is not None:
+            logger.warning("Ignorando un PR de %r: aquí se indexa %s/%s", foreign, owner, repo)
+            await self._ack(stream_name, group_name, message_id)
+            return True
+
         collection_name = self._settings.qdrant_collection_active
         await self._vector_repo.ensure_collection(collection_name)
 
-        owner, repo = self._repo_coordinates(event_data)
         pr_number = pr_data.get("number", 0)
         pr_title = pr_data.get("title", "")
         pr_author = (pr_data.get("user") or {}).get("login", "unknown")
@@ -190,12 +195,17 @@ class IngestEventUseCase:
                 if not any(file_path.startswith(prefix) for prefix in target_prefixes):
                     continue
 
-                # 1. Retirar la versión anterior antes de reinsertar (o para siempre, si se ha borrado)
-                await self._vector_repo.delete_by_file_path(collection_name, file_path)
+                # 1. Retirar la versión anterior antes de reinsertar (o para siempre, si se ha borrado).
+                #    Un aviso repetido, o que llega tarde, no devuelve el índice a una versión más vieja.
+                indexed = await self._vector_repo.indexed_at(collection_name, file_path)
+                is_latest = indexed is None or indexed <= merged_at
+                if is_latest:
+                    await self._vector_repo.delete_by_file_path(collection_name, file_path)
 
                 # 2. Particionado estructural sobre el contenido completo en el commit de merge
                 if (
-                    file_change.status != "REMOVED"
+                    is_latest
+                    and file_change.status != "REMOVED"
                     and self._source_host is not None
                     and real_merge_sha
                     and self._chunker.supports(file_path)

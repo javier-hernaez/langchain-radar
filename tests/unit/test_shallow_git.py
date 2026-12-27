@@ -88,6 +88,30 @@ async def test_fetch_commit_files_shallow_success() -> None:
     assert files[0][1] == "def dummy(): pass"
 
 
+@pytest.mark.parametrize(
+    ("repo_url", "commit_sha"),
+    [
+        ("--upload-pack=touch /tmp/x", "a" * 40),
+        ("ext::sh -c id", "a" * 40),
+        ("https://example.com/langchain-ai/langchain", "a" * 40),
+        ("https://github.com/langchain-ai/langchain", "--output=/tmp/x"),
+    ],
+)
+async def test_git_only_gets_github_repositories_and_commits(
+    repo_url: str, commit_sha: str
+) -> None:
+    from unittest.mock import patch
+
+    from src.domain.exceptions import StorageError
+
+    with (
+        patch("asyncio.create_subprocess_exec") as run,
+        pytest.raises(StorageError, match="no válidos"),
+    ):
+        await ShallowGitEngine().fetch_commit_files_shallow(repo_url, commit_sha)
+    assert not run.called
+
+
 @pytest.mark.asyncio
 async def test_fetch_commit_files_shallow_clone_failure() -> None:
     from unittest.mock import AsyncMock, patch
@@ -139,7 +163,7 @@ async def test_fetch_commit_files_shallow_ls_tree_failure() -> None:
     ):
         await engine.fetch_commit_files_shallow(
             repo_url="https://github.com/langchain-ai/langchain.git",
-            commit_sha="badsha",
+            commit_sha="b" * 40,
         )
 
     assert "Fallo al listar archivos del commit" in str(exc_info.value)

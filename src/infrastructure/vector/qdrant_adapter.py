@@ -31,7 +31,8 @@ class QdrantVectorAdapter(VectorRepository):
             self._client = QdrantClient(
                 host=self._settings.qdrant_host,
                 port=self._settings.qdrant_port,
-                api_key=self._settings.qdrant_api_key,
+                api_key=self._settings.qdrant_api_key or None,
+                https=self._settings.qdrant_https,
             )
 
     async def ensure_collection(self, collection_name: str) -> None:

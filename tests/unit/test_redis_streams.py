@@ -3,7 +3,9 @@ from unittest.mock import AsyncMock
 import pytest
 from redis.exceptions import ResponseError
 
+from config.settings import Settings
 from src.infrastructure.queue.redis_streams import RedisStreamsAdapter
+from src.infrastructure.state.redis_state import RedisStateStore
 
 
 @pytest.mark.asyncio
@@ -130,3 +132,22 @@ async def test_redis_streams_claim_stale_and_unmark() -> None:
 
     await adapter.unmark_event("e1")
     mock_redis.delete.assert_awaited_once_with("event:e1")
+
+
+async def test_redis_streams_do_not_grow_forever() -> None:
+    mock_redis = AsyncMock()
+    adapter = RedisStreamsAdapter(client=mock_redis)
+    await adapter.enqueue_event("stream:events", "e1", "{}")
+    await adapter.send_to_dlq("stream:events", "e1", "fallo", "{}")
+    for call in mock_redis.xadd.call_args_list:
+        assert call.kwargs["maxlen"] > 0
+        assert call.kwargs["approximate"] is True
+
+
+def test_redis_clients_use_the_password() -> None:
+    settings = Settings(REDIS_PASSWORD="clave")
+    for client in (
+        RedisStreamsAdapter(settings=settings)._client,
+        RedisStateStore.from_settings(settings)._client,
+    ):
+        assert client.connection_pool.connection_kwargs["password"] == "clave"

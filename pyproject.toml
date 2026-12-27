@@ -3,14 +3,15 @@ name = "langchain-radar"
 version = "0.1.0"
 description = "Pipeline RAG de Ingesta Continua para el ecosistema LangChain"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 authors = [
     { name = "Data Engineering & AI Platform Team" }
 ]
 dependencies = [
     "pydantic>=2.7.0",
-    "pydantic-settings>=2.2.0",
-    "fastapi>=0.111.0",
+    "pydantic-settings>=2.7.0",
+    # Desde la 0.165 acepta max_body_size; con una anterior el límite se ignoraría sin avisar
+    "fastapi>=0.165.0",
     # La 1.46.0 (4-dic-2026) cambió get_logger() y rompe la telemetría propia de FastAPI
     "opentelemetry-api<1.46",
     "uvicorn[standard]>=0.30.0",
@@ -40,6 +41,10 @@ embeddings = [
     "fastembed>=0.8.0",
     "numpy>=1.26.0",
 ]
+
+[tool.uv]
+# Una versión recién publicada es la que más riesgo tiene de venir rota o comprometida: se espera una semana
+exclude-newer = "7 days"
 
 [tool.ruff]
 line-length = 100

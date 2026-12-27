@@ -61,7 +61,7 @@ async def test_search_endpoint_contract() -> None:
     }
 
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
         response = await client.post("/api/v1/search", json=payload)
         assert response.status_code == 200
         data = response.json()

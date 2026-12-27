@@ -40,9 +40,15 @@ def test_webhook_validator_missing_signature_prefix() -> None:
     assert validator.verify_signature(b"{}", "nosha256prefix") is False
 
 
-def test_webhook_validator_no_secret_configured() -> None:
+def test_webhook_validator_rejects_everything_without_a_secret() -> None:
     validator = WebhookValidator(secret="")
-    assert validator.verify_signature(b"{}", None) is True
+    with_empty_key = "sha256=" + hmac.new(b"", b"{}", hashlib.sha256).hexdigest()
+    assert validator.verify_signature(b"{}", None) is False
+    assert validator.verify_signature(b"{}", with_empty_key) is False
+
+
+def test_webhook_validator_survives_a_signature_that_is_not_ascii() -> None:
+    assert WebhookValidator(secret="s").verify_signature(b"{}", "sha256=ñ") is False
 
 
 def test_webhook_validator_invalid_json_payloads() -> None:

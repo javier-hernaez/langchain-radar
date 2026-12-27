@@ -53,8 +53,18 @@ def test_cli_run_serve() -> None:
     with patch("uvicorn.run") as mock_uvicorn:
         run_serve(args)
         mock_uvicorn.assert_called_once_with(
-            "src.interfaces.api.app:app", host="127.0.0.1", port=8080, reload=False
+            "src.interfaces.api.app:app",
+            host="127.0.0.1",
+            port=8080,
+            reload=False,
+            server_header=False,
         )
+
+
+def test_serve_only_listens_on_this_machine_by_default() -> None:
+    with patch("uvicorn.run") as mock_uvicorn, patch("sys.argv", ["manage.py", "serve"]):
+        main()
+    assert mock_uvicorn.call_args.kwargs["host"] == "127.0.0.1"
 
 
 @pytest.mark.asyncio
