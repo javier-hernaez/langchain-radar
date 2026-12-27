@@ -47,11 +47,16 @@ def test_correlation_and_telemetry_middleware() -> None:
     resp2 = client.get("/test-endpoint", headers={"X-Correlation-ID": custom_id})
     assert resp2.headers["X-Correlation-ID"] == custom_id
 
+    # 3. Con uno que no sirve como identificador, se ignora
+    for odd in ("x" * 65, "a b", "<script>", 'a"} 1'):
+        resp3 = client.get("/test-endpoint", headers={"X-Correlation-ID": odd})
+        assert resp3.headers["X-Correlation-ID"] != odd
+
 
 def test_root_metrics_endpoint() -> None:
     from src.interfaces.api.app import app
 
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://localhost")
     resp = client.get("/metrics")
     assert resp.status_code == 200
     assert "text/plain" in resp.headers["content-type"]
@@ -71,8 +76,11 @@ def test_middleware_uses_route_template_for_path_label() -> None:
     client = TestClient(app)
     client.get("/items/abc")
     client.get("/items/xyz")
+    client.request("INVENTADO", "/items/abc")
 
     text = get_metrics().generate_prometheus_text()
+    assert "INVENTADO" not in text
+    assert 'method="OTHER"' in text
     assert 'path="/items/{item_id}"' in text
     assert 'path="/items/abc"' not in text
     assert "# TYPE http_request_duration_seconds summary" in text
