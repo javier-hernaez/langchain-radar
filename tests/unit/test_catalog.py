@@ -16,6 +16,7 @@ from src.infrastructure.vector.qdrant_adapter import QdrantVectorAdapter
 from src.interfaces.api.app import app
 from src.interfaces.api.v1.health import set_health_vector_repo
 from src.interfaces.client import AsyncRadarClient
+from src.interfaces.mcp.server import create_server
 from tests.unit.conftest import FakeEmbedder
 
 ACTIVE = "langchain_radar_active"
@@ -181,3 +182,32 @@ async def test_search_only_shows_diffs_when_asked(
     )
     assert response.results
     assert any("#" in r.entity_name for r in response.results) is with_diffs
+
+
+async def call(tool: str, **arguments: Any) -> str:
+    from mcp import Client
+
+    async with Client(create_server("http://test", client=radar())) as client:
+        result = await client.call_tool(tool, arguments)
+    text = "\n".join(getattr(c, "text", "") for c in result.content)
+    return f"ERROR {text}" if result.is_error else text
+
+
+@pytest.mark.usefixtures("served")
+async def test_mcp_symbol() -> None:
+    text = await call("get_symbol", name=" ChatModel ")
+    assert text.startswith("## ChatModel (class)")
+    assert "Import: `from langchain_core" in text
+    assert "libs/core/langchain_core/chat.py:1, actualizado el" in text
+    assert "en el PR #2" in text
+    assert "Métodos: invoke, bind_tools" in text
+    assert "```python\n" in text
+    assert "no está en el índice" in await call("get_symbol", name="Nada")
+
+
+@pytest.mark.usefixtures("served")
+async def test_mcp_changes() -> None:
+    text = await call("recent_changes", days=30)
+    assert "#2 refactor!: cambia ChatModel **[rompe" in text
+    assert text.index("#3") < text.index("#2") < text.index("#1")
+    assert "No hay cambios" in await call("recent_changes", module="langchain_core.nada")

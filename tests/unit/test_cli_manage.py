@@ -115,6 +115,18 @@ async def test_cli_run_reindex(caplog: pytest.LogCaptureFixture) -> None:
     assert "12 fragmentos" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("argv", "port"), [(["mcp"], None), (["mcp", "--http", "8765"], 8765)], ids=["stdio", "http"]
+)
+def test_cli_mcp(argv: list[str], port: int | None) -> None:
+    with (
+        patch("sys.argv", ["manage.py", *argv, "--api-url", "http://radar:8000"]),
+        patch("src.interfaces.mcp.server.serve") as serve,
+    ):
+        main()
+    serve.assert_called_once_with(api_url="http://radar:8000", http_port=port)
+
+
 @pytest.mark.asyncio
 async def test_cli_run_eval() -> None:
     args = argparse.Namespace(

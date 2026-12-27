@@ -199,6 +199,12 @@ async def run_reindex(args: argparse.Namespace) -> None:
         )
 
 
+def run_mcp(args: argparse.Namespace) -> None:
+    """Sirve el índice a un asistente por MCP."""
+    from src.interfaces.mcp.server import serve
+
+    serve(api_url=args.api_url, http_port=args.http)
+
 
 async def run_eval(args: argparse.Namespace) -> None:
     """Ejecuta el benchmark de evaluación RAG contra el dataset indicado."""
@@ -310,6 +316,21 @@ def main() -> None:
         help="Ruta al fichero JSON con preguntas y ground truth",
     )
 
+    # Subcomando: mcp
+    mcp_parser = subparsers.add_parser(
+        "mcp", help="Servidor MCP para usar el índice desde un asistente"
+    )
+    mcp_parser.add_argument(
+        "--api-url", default=settings.radar_api_url, help="Dirección de la API de LangChain Radar"
+    )
+    mcp_parser.add_argument(
+        "--http",
+        type=int,
+        metavar="PUERTO",
+        default=None,
+        help="Servir por HTTP en 127.0.0.1:PUERTO/mcp en vez de por la entrada estándar",
+    )
+
     # Subcomando: status
     subparsers.add_parser("status", help="Consultar estado de sincronización y checkpoints")
 
@@ -323,6 +344,8 @@ def main() -> None:
         asyncio.run(run_worker(args))
     elif args.command == "reindex":
         asyncio.run(run_reindex(args))
+    elif args.command == "mcp":
+        run_mcp(args)
     elif args.command == "eval":
         asyncio.run(run_eval(args))
     elif args.command == "status":

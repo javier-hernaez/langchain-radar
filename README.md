@@ -33,7 +33,7 @@ docker/           MinIO, Qdrant, Redis y la imagen del worker
 src/domain/       modelos y puertos (interfaces de almacenamiento, cola, vectores)
 src/application/  casos de uso y troceadores
 src/infrastructure/  adaptadores: MinIO, Delta, Qdrant, Redis, GitHub, FastEmbed
-src/interfaces/   API (FastAPI), CLI y cliente de Python
+src/interfaces/   API (FastAPI), servidor MCP, CLI y cliente de Python
 tests/            pruebas unitarias y evaluación de la búsqueda
 ```
 
@@ -57,6 +57,7 @@ uv run python -m src.interfaces.cli.manage serve --port 8000   # API, documentac
 uv run python -m src.interfaces.cli.manage worker              # procesa la cola
 uv run python -m src.interfaces.cli.manage backfill --max-prs 50
 uv run python -m src.interfaces.cli.manage reindex             # recalcula los vectores
+uv run python -m src.interfaces.cli.manage mcp                 # servidor MCP
 uv run python -m src.interfaces.cli.manage status              # sincronización y puntos de control
 uv run python -m src.interfaces.cli.manage eval                # Recall@5, MRR y NDCG
 ```
@@ -87,6 +88,27 @@ with RadarClient(base_url="http://localhost:8000") as client:
 ```
 
 También hay `AsyncRadarClient` con los mismos métodos.
+
+## Usarlo desde un asistente de programación
+
+El servidor MCP da a cualquier asistente que hable ese protocolo cuatro herramientas: `search_langchain`
+(buscar por lo que hace el código), `get_symbol` (la definición actual de una clase, método o función),
+`recent_changes` (qué ha cambiado y qué rompe) e `index_status`. Es un cliente de la API, así que necesita
+que esté en marcha, pero no carga modelos y puede correr en otro equipo:
+
+```json
+{
+  "mcpServers": {
+    "langchain-radar": {
+      "command": "uv",
+      "args": ["run", "--directory", "/ruta/a/langchain-radar", "python", "-m", "src.interfaces.mcp.server"],
+      "env": { "RADAR_API_URL": "http://localhost:8000" }
+    }
+  }
+}
+```
+
+Con `manage mcp --http 8765` se sirve en `http://127.0.0.1:8765/mcp`, solo para el propio equipo.
 
 ## Reindexar
 
