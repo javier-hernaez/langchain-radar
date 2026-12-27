@@ -1,26 +1,90 @@
+# Las contraseñas salen de .env (ver .env.example); sin ellas no arranca nada. Los puertos se publican solo en
+# este equipo: para abrir la API a otros hay que ponerle delante un proxy con HTTPS.
+
+x-hardening: &hardening
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    options: { max-size: 10m, max-file: "3" }
+
+x-app: &app
+  <<: *hardening
+  build:
+    context: ..
+    dockerfile: docker/Dockerfile.worker
+  image: langchain-radar:local
+  tmpfs: [/tmp]
+  volumes:
+    - model_cache:/home/radar/.cache
+  mem_limit: 6g
+  pids_limit: 512
+  # GitHub y la descarga de los modelos necesitan salir a Internet; los almacenes, no
+  networks:
+    data:
+    internet:
+      gw_priority: 1
+  depends_on:
+    qdrant:
+      condition: service_healthy
+    minio-init:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+
+x-app-environment: &app-environment
+  # Sin valor: el de .env o, si tampoco está ahí, el que trae la aplicación
+  APP_ENV:
+  LOG_LEVEL:
+  SECRET_KEY:
+  ALLOWED_HOSTS:
+  CORS_ALLOWED_ORIGINS:
+  GITHUB_TOKEN:
+  GITHUB_WEBHOOK_SECRET:
+  GITHUB_REPO_OWNER:
+  GITHUB_REPO_NAME:
+  EMBEDDING_MODEL_NAME:
+  SPARSE_MODEL_NAME:
+  RERANKER_MODEL_NAME:
+  QDRANT_HOST: qdrant
+  QDRANT_API_KEY: ${QDRANT_API_KEY:?falta QDRANT_API_KEY en .env}
+  QDRANT_HTTPS: "false"
+  MINIO_ENDPOINT: minio:9000
+  MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-radar}
+  MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?falta MINIO_SECRET_KEY en .env}
+  REDIS_HOST: redis
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?falta REDIS_PASSWORD en .env}
+
 services:
   # -------------------------------------------------------------
   # Vector Store (Qdrant)
   # -------------------------------------------------------------
   qdrant:
-    image: qdrant/qdrant:v1.20.2 # misma versión menor que qdrant-client; la Query API (prefetch + RRF) pide >= 1.10
+    <<: *hardening
+    # Misma versión menor que qdrant-client; la Query API (prefetch + RRF) pide >= 1.10
+    image: qdrant/qdrant:v1.20.4@sha256:82ffd84c4e2fff9634e7d2ef1e48c17f397585e0f96e6d90362b95c89d8e6439
     container_name: radar-qdrant
-    restart: unless-stopped
     ports:
-      - "6333:6333" # HTTP REST API
-      - "6334:6334" # gRPC API
+      - "127.0.0.1:6333:6333" # HTTP REST API
+      - "127.0.0.1:6334:6334" # gRPC API
     environment:
-      - QDRANT__SERVICE__GRPC_PORT=6334
-      - QDRANT__STORAGE__PERFORMANCE__MAX_SEARCH_THREADS=4
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:?falta QDRANT_API_KEY en .env}
+      QDRANT__SERVICE__GRPC_PORT: "6334"
+      QDRANT__STORAGE__PERFORMANCE__MAX_SEARCH_THREADS: "4"
+      QDRANT__TELEMETRY_DISABLED: "true"
+      QDRANT_INIT_FILE_PATH: /tmp/initialized
     volumes:
       - qdrant_data:/qdrant/storage
+    tmpfs: [/tmp, /qdrant/snapshots]
+    mem_limit: 4g
+    pids_limit: 512
     healthcheck:
       test: ["CMD-SHELL", "bash -c 'cat < /dev/null > /dev/tcp/localhost/6333'"]
       interval: 5s
       timeout: 3s
       retries: 5
-    networks:
-      - radar-net
+    networks: [data]
 
   # -------------------------------------------------------------
   # Lakehouse Storage S3 (MinIO)
@@ -28,136 +92,110 @@ services:
   # Las imágenes minio/minio y minio/mc ya no son públicas en Docker Hub ni Quay.
   # Chainguard publica builds mantenidas; su tier gratuito solo ofrece el tag :latest.
   minio:
+    <<: *hardening
     image: cgr.dev/chainguard/minio:latest
     container_name: radar-minio
-    restart: unless-stopped
     command: ["server", "/data", "--console-address", ":9001"]
     ports:
-      - "9000:9000" # S3 API
-      - "9001:9001" # Web Console
+      - "127.0.0.1:9000:9000" # S3 API
+      - "127.0.0.1:9001:9001" # Web Console
     environment:
-      - MINIO_ROOT_USER=minioadmin
-      - MINIO_ROOT_PASSWORD=minioadmin
-      - MC_HOST_local=http://localhost:9000 # alias usado por el healthcheck
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?falta MINIO_ROOT_PASSWORD en .env}
+      # Las usa el healthcheck
+      MC_HOST_local: http://localhost:9000
+      MC_CONFIG_DIR: /tmp/mc
     volumes:
       - minio_data:/data
+    tmpfs: [/tmp]
+    mem_limit: 2g
+    pids_limit: 512
     healthcheck:
       test: ["CMD", "mc", "ready", "local"]
       interval: 5s
       timeout: 3s
       retries: 5
-    networks:
-      - radar-net
+    networks: [data]
 
-  # Buckets Initializer
+  # Crea los buckets y el usuario con el que entra la aplicación, que no puede administrar MinIO
   minio-init:
+    <<: *hardening
+    restart: "no"
     image: cgr.dev/chainguard/minio-client:latest
     container_name: radar-minio-init
     depends_on:
       minio:
         condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?falta MINIO_ROOT_PASSWORD en .env}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-radar}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?falta MINIO_SECRET_KEY en .env}
+      MC_CONFIG_DIR: /tmp/mc
+    tmpfs: [/tmp]
     # La imagen de Chainguard no incluye /bin/sh, solo bash.
     # Sin "exit 0": si falla la creación de buckets, api/worker no deben arrancar.
     entrypoint: ["/usr/bin/bash", "-ec"]
     command:
       - |
-        mc alias set myminio http://minio:9000 minioadmin minioadmin
-        mc mb --ignore-existing myminio/bronze
-        mc mb --ignore-existing myminio/silver
-    networks:
-      - radar-net
+        mc alias set myminio http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"
+        mc mb --ignore-existing myminio/bronze myminio/silver
+        mc admin user add myminio "$$MINIO_ACCESS_KEY" "$$MINIO_SECRET_KEY"
+        mc admin policy attach myminio readwrite --user "$$MINIO_ACCESS_KEY"
+    networks: [data]
 
   # -------------------------------------------------------------
   # Cache & Event Queue (Redis)
   # -------------------------------------------------------------
   redis:
-    image: redis:7.2.5-alpine
+    <<: *hardening
+    image: redis:8.4.10-alpine@sha256:0c0e8ac24792a847348f32f0f319315f450ce05b497cc5ca73aaaa60021e3b45
     container_name: radar-redis
-    restart: unless-stopped
+    user: redis
     ports:
-      - "6379:6379"
-    command: ["redis-server", "--appendonly", "yes"]
+      - "127.0.0.1:6379:6379"
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?falta REDIS_PASSWORD en .env}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?falta REDIS_PASSWORD en .env} # la usa redis-cli en el healthcheck
+    # La contraseña va en un fichero en memoria para que no se vea en la lista de procesos
+    command:
+      - sh
+      - -ec
+      - |
+        umask 077
+        printf 'requirepass "%s"\n' "$$REDIS_PASSWORD" > /tmp/redis.conf
+        exec redis-server /tmp/redis.conf --appendonly yes --dir /data
     volumes:
       - redis_data:/data
+    tmpfs: [/tmp]
+    mem_limit: 1g
+    pids_limit: 128
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 5
-    networks:
-      - radar-net
+    networks: [data]
 
   # -------------------------------------------------------------
   # LangChain Radar REST API Service
   # -------------------------------------------------------------
   api:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile.worker
+    <<: *app
     container_name: radar-api
-    restart: unless-stopped
     command: ["python", "-m", "src.interfaces.cli.manage", "serve", "--host", "0.0.0.0", "--port", "8000"]
     ports:
-      - "8000:8000"
-    volumes:
-      - model_cache:/home/radar/.cache
-    environment:
-      - QDRANT_HOST=qdrant
-      - QDRANT_PORT=6333
-      - MINIO_ENDPOINT=minio:9000
-      - MINIO_ACCESS_KEY=minioadmin
-      - MINIO_SECRET_KEY=minioadmin
-      - MINIO_SECURE=false
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - APP_ENV=${APP_ENV:-development}
-      - SECRET_KEY=${SECRET_KEY:-dev-secret-key-change-in-production}
-      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
-      - GITHUB_WEBHOOK_SECRET=${GITHUB_WEBHOOK_SECRET:-}
-    depends_on:
-      qdrant:
-        condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
-      redis:
-        condition: service_healthy
-    networks:
-      - radar-net
+      - "127.0.0.1:8000:8000"
+    environment: *app-environment
 
   # -------------------------------------------------------------
   # LangChain Radar Background Event Consumer Worker
   # -------------------------------------------------------------
   worker:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile.worker
+    <<: *app
     container_name: radar-worker
-    restart: unless-stopped
     command: ["python", "-m", "src.interfaces.cli.manage", "worker", "--consumer-name", "compose-worker-1"]
-    volumes:
-      - model_cache:/home/radar/.cache
-    environment:
-      - QDRANT_HOST=qdrant
-      - QDRANT_PORT=6333
-      - MINIO_ENDPOINT=minio:9000
-      - MINIO_ACCESS_KEY=minioadmin
-      - MINIO_SECRET_KEY=minioadmin
-      - MINIO_SECURE=false
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - APP_ENV=${APP_ENV:-development}
-      - SECRET_KEY=${SECRET_KEY:-dev-secret-key-change-in-production}
-      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
-      - GITHUB_WEBHOOK_SECRET=${GITHUB_WEBHOOK_SECRET:-}
-    depends_on:
-      qdrant:
-        condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
-      redis:
-        condition: service_healthy
-    networks:
-      - radar-net
+    environment: *app-environment
 
 volumes:
   model_cache:
@@ -166,5 +204,8 @@ volumes:
   redis_data:
 
 networks:
-  radar-net:
-    driver: bridge
+  # Los puertos se publican, pero desde aquí no se sale a Internet
+  data:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+  internet:
