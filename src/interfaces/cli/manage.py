@@ -9,6 +9,7 @@ from typing import Any
 from config.settings import get_settings
 from src.application.use_cases.backfill import BackfillRequest, BackfillUseCase
 from src.application.use_cases.ingest_event import IngestEventUseCase
+from src.application.use_cases.reindex import ReindexUseCase
 from src.infrastructure.embeddings.bge_m3_local import FastembedEmbeddingAdapter
 from src.infrastructure.github.graphql_client import GitHubGraphQLClient
 from src.infrastructure.github.rest_client import GitHubRestClient
@@ -64,7 +65,7 @@ async def run_backfill(args: argparse.Namespace) -> None:
     logger.info("Archivos analizados: %d", summary.files_processed)
     logger.info("Chunks generados: %d", summary.chunks_created)
     logger.info("Chunks indexados en Qdrant: %d", summary.chunks_indexed)
-    logger.info("Chunks omitidos por Content Hash: %d", summary.chunks_skipped_by_hash)
+    logger.info("Ficheros ya indexados en una versión posterior: %d", summary.files_already_newer)
     logger.info("Tiempo total: %.2f segundos", summary.duration_seconds)
 
 
@@ -170,27 +171,39 @@ async def _handle_message(
 
 
 async def run_reindex(args: argparse.Namespace) -> None:
-    """Ejecuta una reindexación Blue/Green creando una colección staging."""
+    """Recalcula los vectores de todo el índice en una colección nueva y cambia el alias al acabar."""
     settings = get_settings()
     tag = args.version_tag or datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
     staging_collection = f"{settings.qdrant_collection_prefix}_{tag}"
-    vector_repo = QdrantVectorAdapter(settings=settings)
+    embedder = FastembedEmbeddingAdapter(settings=settings)
+    vector_repo = QdrantVectorAdapter(settings=settings, dimension=embedder.dimension)
 
-    logger.info("Creando colección staging: %s", staging_collection)
-    await vector_repo.ensure_collection(staging_collection)
-
-    if args.swap_alias:
+    logger.info("Reindexando en '%s'...", staging_collection)
+    summary = await ReindexUseCase(vector_repo, embedder).execute(
+        active=settings.qdrant_collection_active,
+        new_collection=staging_collection,
+        batch_size=settings.embedding_batch_size,
+        swap=args.swap_alias,
+    )
+    logger.info(
+        "%d fragmentos reindexados en %.1f segundos",
+        summary.chunks_copied,
+        summary.duration_seconds,
+    )
+    if summary.swapped:
         logger.info(
-            "Conmutando alias '%s' hacia '%s'...",
+            "'%s' apunta ahora a '%s' (antes, '%s')",
             settings.qdrant_collection_active,
-            staging_collection,
+            summary.new_collection,
+            summary.previous_collection,
         )
-        await vector_repo.switch_alias(
-            alias_name=settings.qdrant_collection_active,
-            target_collection=staging_collection,
-            old_collection=None,
-        )
-        logger.info("Conmutación Blue/Green de alias completada.")
+
+
+def run_mcp(args: argparse.Namespace) -> None:
+    """Sirve el índice a un asistente por MCP."""
+    from src.interfaces.mcp.server import serve
+
+    serve(api_url=args.api_url, http_port=args.http)
 
 
 async def run_eval(args: argparse.Namespace) -> None:
@@ -283,7 +296,7 @@ def main() -> None:
 
     # Subcomando: reindex
     reindex_parser = subparsers.add_parser(
-        "reindex", help="Crear colección staging y conmutar alias Blue/Green"
+        "reindex", help="Recalcular los vectores en una colección nueva y cambiar el alias"
     )
     reindex_parser.add_argument(
         "--version-tag", default=None, help="Tag de versión para la colección staging"
@@ -292,7 +305,7 @@ def main() -> None:
         "--no-swap",
         dest="swap_alias",
         action="store_false",
-        help="No conmutar el alias tras crear la colección",
+        help="Preparar la colección nueva sin ponerla en servicio",
     )
 
     # Subcomando: eval
@@ -301,6 +314,21 @@ def main() -> None:
         "--dataset",
         default="tests/evaluation/golden_dataset.json",
         help="Ruta al fichero JSON con preguntas y ground truth",
+    )
+
+    # Subcomando: mcp
+    mcp_parser = subparsers.add_parser(
+        "mcp", help="Servidor MCP para usar el índice desde un asistente"
+    )
+    mcp_parser.add_argument(
+        "--api-url", default=settings.radar_api_url, help="Dirección de la API de LangChain Radar"
+    )
+    mcp_parser.add_argument(
+        "--http",
+        type=int,
+        metavar="PUERTO",
+        default=None,
+        help="Servir por HTTP en 127.0.0.1:PUERTO/mcp en vez de por la entrada estándar",
     )
 
     # Subcomando: status
@@ -316,6 +344,8 @@ def main() -> None:
         asyncio.run(run_worker(args))
     elif args.command == "reindex":
         asyncio.run(run_reindex(args))
+    elif args.command == "mcp":
+        run_mcp(args)
     elif args.command == "eval":
         asyncio.run(run_eval(args))
     elif args.command == "status":

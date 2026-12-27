@@ -15,8 +15,9 @@ class FakeSourceHost:
         self.requested: list[tuple[str, str]] = []
         self.repos: set[tuple[str, str]] = set()
 
-    async def fetch_pr_files(self, owner: str, repo: str, pr_number: int) -> list[CommitFileChange]:
-        raise AssertionError(f"El backfill no debe listar ficheros ({owner}/{repo}#{pr_number})")
+    async def fetch_pr_files(self, owner: str, repo: str, _number: int) -> list[CommitFileChange]:
+        self.repos.add((owner, repo))
+        return []  # se usa la lista que ya da GraphQL
 
     async def fetch_file_content(self, owner: str, repo: str, path: str, ref: str) -> str | None:
         self.repos.add((owner, repo))
@@ -31,6 +32,7 @@ async def test_backfill_use_case_execution() -> None:
     mock_bronze = AsyncMock()
     mock_silver = AsyncMock()
     mock_vector = AsyncMock()
+    mock_vector.indexed_at.return_value = None
     mock_embedding = MagicMock()
 
     # Configurar mock de embeddings
@@ -114,16 +116,17 @@ async def test_backfill_use_case_execution() -> None:
 
 
 @pytest.mark.asyncio
-async def test_backfill_content_hash_deduplication_and_filters() -> None:
+async def test_backfill_ignores_empty_and_out_of_scope_files() -> None:
     mock_gh_client = AsyncMock()
     mock_bronze = AsyncMock()
     mock_silver = AsyncMock()
     mock_vector = AsyncMock()
+    mock_vector.indexed_at.return_value = None
     mock_embedding = MagicMock()
     mock_embedding.embed_dense.return_value = [[0.1, 0.2]]
     mock_embedding.embed_sparse.return_value = [([0], [1.0])]
 
-    # Mismo código en dos PRs distintos
+    # Mismo fichero en dos PRs distintos
     pr_1 = PRMergedPayload(
         pr_number=101,
         title="feat: tool",
@@ -191,13 +194,14 @@ async def test_backfill_content_hash_deduplication_and_filters() -> None:
     )
 
     assert summary.prs_processed == 2
-    assert summary.chunks_skipped_by_hash >= 1
+    assert summary.files_processed == 2  # __init__.py dos veces; empty.py e ignored.py, ninguna
 
 
 @pytest.mark.asyncio
 async def test_backfill_skips_unparseable_file_without_aborting() -> None:
     mock_gh_client = AsyncMock()
     mock_vector = AsyncMock()
+    mock_vector.indexed_at.return_value = None
     mock_vector.upsert_chunks.return_value = 1
     mock_embedding = MagicMock()
     mock_embedding.embed_dense.side_effect = lambda texts: [[0.1] for _ in texts]

@@ -1,6 +1,8 @@
+from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
+from src.domain.models.catalog import ChangeSummary, SymbolMatch
 from src.domain.models.chunk import CodeChunk, DocChunk
 from src.domain.models.search import SearchFilters, SearchResultItem
 
@@ -23,7 +25,7 @@ class VectorRepository(Protocol):
         ...
 
     async def delete_by_file_path(self, collection_name: str, file_path: str) -> int:
-        """Elimina todos los vectores asociados a un archivo modificado o borrado."""
+        """Retira la versión indexada de un fichero. Sus diffs se quedan: son el historial."""
         ...
 
     async def search_hybrid(
@@ -54,4 +56,43 @@ class VectorRepository(Protocol):
         self, alias_name: str, target_collection: str, old_collection: str | None = None
     ) -> None:
         """Cambio atómico de alias de colección para migraciones Blue/Green con zero-downtime."""
+        ...
+
+    async def indexed_at(self, collection_name: str, file_path: str) -> datetime | None:
+        """Fecha del commit de la versión indexada de un fichero, o None si no está."""
+        ...
+
+    async def resolve_collection(self, name: str) -> str | None:
+        """Colección real que hay detrás de un nombre o alias, o None si no existe."""
+        ...
+
+    async def list_chunk_ids(self, collection_name: str) -> set[str]:
+        """Identificadores de todos los fragmentos de una colección."""
+        ...
+
+    async def read_chunks(
+        self, collection_name: str, chunk_ids: list[str]
+    ) -> list[CodeChunk | DocChunk]:
+        """Reconstruye fragmentos completos a partir de lo guardado, para volver a indexarlos."""
+        ...
+
+    async def delete_chunks(self, collection_name: str, chunk_ids: list[str]) -> None:
+        """Elimina fragmentos por su identificador."""
+        ...
+
+    async def find_symbol(
+        self, collection_name: str, name: str, limit: int = 5
+    ) -> list[SymbolMatch]:
+        """Localiza una clase, método o función por su nombre, sin búsqueda semántica."""
+        ...
+
+    async def list_changes(
+        self,
+        collection_name: str,
+        since: datetime,
+        module_prefix: str | None = None,
+        breaking_only: bool = False,
+        limit: int = 20,
+    ) -> list[ChangeSummary]:
+        """PR fusionados desde una fecha, del más reciente al más antiguo."""
         ...
