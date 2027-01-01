@@ -75,7 +75,7 @@ uv run python -m src.interfaces.cli.manage eval                # Recall@5, MRR y
 | `GET` | `/api/v1/symbols/{nombre}` | Definición de una clase, método o función por su nombre |
 | `GET` | `/api/v1/changes` | PR de los últimos días; filtros `days`, `since`, `module` y `breaking_only` |
 | `POST` | `/api/v1/webhook` | Recibe los avisos de GitHub |
-| `GET` | `/api/v1/health` | Comprueba que la API responde |
+| `GET` | `/api/v1/health` | Dice si contestan la API, Qdrant y Redis |
 | `GET` | `/api/v1/status/sync` | Última sincronización, colección activa y avance de la reindexación |
 | `POST` | `/api/v1/admin/reindex` | Reindexa en segundo plano sin cortar el servicio |
 | `GET` | `/metrics` | Métricas de Prometheus |

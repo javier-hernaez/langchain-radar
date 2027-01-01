@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import httpx
@@ -8,48 +9,85 @@ import pytest
 from config.settings import Settings, get_settings
 from src.application.use_cases.reindex import ReindexSummary
 from src.domain.exceptions import VectorStoreError
+from src.domain.models.state import SyncCheckpoint
 from src.infrastructure.state.redis_state import RedisStateStore
 from src.interfaces.api.app import app
 from src.interfaces.api.v1 import health
 
 
-@pytest.mark.asyncio
-async def test_health_check_endpoint() -> None:
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+@pytest.fixture
+def services() -> Iterator[tuple[AsyncMock, AsyncMock]]:
+    """Qdrant y Redis de mentira."""
+    vector, state = AsyncMock(), AsyncMock()
+    vector.resolve_collection.return_value = "langchain_radar_v1"
+    state.get_checkpoint.return_value = None
+    state.get_processed_pr_count.return_value = 15
+    health.set_health_vector_repo(vector)
+    health.set_health_state_store(state)
+    yield vector, state
+    health.set_health_vector_repo(None)
+    health.set_health_state_store(None)
+
+
+@pytest.mark.usefixtures("services")
+async def test_health_asks_every_service() -> None:
+    async with api() as client:
         response = await client.get("/api/v1/health")
-        assert response.status_code == 200
-        data = response.json()
-        assert data["status"] == "healthy"
-        assert "components" in data
+    assert response.status_code == 200
+    assert response.json()["status"] == "healthy"
+    assert response.json()["components"] == {
+        "api": "healthy",
+        "qdrant": "healthy",
+        "redis": "healthy",
+    }
 
 
-@pytest.mark.asyncio
-async def test_sync_status_endpoint() -> None:
-    from datetime import UTC, datetime
+async def test_health_says_which_service_is_down(
+    services: tuple[AsyncMock, AsyncMock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def hang() -> int:
+        await asyncio.sleep(60)
+        return 0
 
-    from src.domain.models.state import SyncCheckpoint
-    from src.interfaces.api.v1.health import set_health_state_store
+    vector, state = services
+    monkeypatch.setattr(health, "_PROBE_SECONDS", 0.01)
+    vector.resolve_collection.side_effect = VectorStoreError("sin conexión")
+    state.get_processed_pr_count.side_effect = hang
+    async with api() as client:
+        response = await client.get("/api/v1/health")
+    # La API sigue en marcha: quien la vigile no tiene que reiniciarla porque falle otro servicio
+    assert response.status_code == 200
+    assert response.json()["status"] == "degraded"
+    assert response.json()["components"] == {
+        "api": "healthy",
+        "qdrant": "unavailable",
+        "redis": "unavailable",
+    }
 
-    mock_state = AsyncMock()
+
+@pytest.mark.parametrize("latest", ["backfill_cursor", "stream_consumer"])
+async def test_sync_status_shows_the_latest_checkpoint(
+    services: tuple[AsyncMock, AsyncMock], latest: str
+) -> None:
     now = datetime.now(UTC)
-    mock_state.get_checkpoint.return_value = SyncCheckpoint(
-        checkpoint_id="backfill_cursor",
-        last_commit_sha="a" * 40,
-        last_synced_at=now,
-    )
-    mock_state.get_processed_pr_count.return_value = 15
-    set_health_state_store(mock_state)
 
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+    def checkpoint(name: str) -> SyncCheckpoint:
+        recent = name == latest
+        return SyncCheckpoint(
+            checkpoint_id=name,
+            last_commit_sha=("a" if recent else "b") * 40,
+            last_synced_at=now if recent else now - timedelta(days=1),
+        )
+
+    services[1].get_checkpoint.side_effect = checkpoint
+    async with api() as client:
         response = await client.get("/api/v1/status/sync")
-        assert response.status_code == 200
-        data = response.json()
-        assert data["active_collection"] == "langchain_radar_active"
-        assert "stream_key" in data
-        assert data["total_processed_prs"] == 15
-        assert data["last_commit_sha"] == "a" * 40
+    assert response.status_code == 200
+    data = response.json()
+    assert data["active_collection"] == "langchain_radar_active"
+    assert "stream_key" in data
+    assert data["total_processed_prs"] == 15
+    assert data["last_commit_sha"] == "a" * 40
 
 
 def reindex_headers() -> dict[str, str]:

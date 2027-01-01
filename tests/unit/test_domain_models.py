@@ -5,7 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from config.settings import Settings
-from src.domain.exceptions import SecurityViolationError, WebhookValidationError
+from src.domain.exceptions import StorageError
 from src.domain.models.chunk import ChunkMetadata, CodeChunk
 from src.domain.models.events import is_breaking_pr
 from src.domain.models.search import (
@@ -117,12 +117,10 @@ def test_search_models() -> None:
 
 
 def test_domain_exceptions() -> None:
-    err = SecurityViolationError("Secret detected in commit", {"pattern": "ghp_***"})
+    err = StorageError("No se pudo guardar", {"bucket": "bronze"})
     assert isinstance(err, Exception)
-    assert err.details["pattern"] == "ghp_***"
-
-    val_err = WebhookValidationError("Invalid HMAC signature")
-    assert "Invalid HMAC" in str(val_err)
+    assert err.details["bucket"] == "bronze"
+    assert str(err) == err.message == "No se pudo guardar"
 
 
 def test_settings_reject_insecure_production_config() -> None:

@@ -1,8 +1,10 @@
 import ast
+import copy
 import hashlib
 import logging
 import uuid
 from datetime import UTC, datetime
+from textwrap import indent
 
 from src.application.splitters.canonical_resolver import CanonicalImportResolver
 from src.domain.exceptions import ParsingError
@@ -10,6 +12,8 @@ from src.domain.models.chunk import ChunkMetadata, CodeChunk
 from src.infrastructure.security.secret_scrubber import SecretScrubber
 
 logger = logging.getLogger(__name__)
+
+Definition = ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef
 
 
 class ASTPythonSplitter:
@@ -128,19 +132,17 @@ class ASTPythonSplitter:
         for item in node.body:
             if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 child_method_nodes.append(item)
-                # Extraer firma de la primera línea de la función
-                sig_line = code_lines[item.lineno - 1].strip()
-                method_signatures.append(f"    {sig_line} ...")
+                method_signatures.append(indent(f"{self._signature(item)} ...", "    "))
 
         # Construir cabecera de la clase
-        class_def_line = code_lines[node.lineno - 1].strip()
+        class_signature = self._signature(node)
         doc_part = f'\n    """{docstring}"""\n' if docstring else "\n"
         skeleton_methods = "\n".join(method_signatures) if method_signatures else "    pass"
         skeleton_content = (
             f"# [Contexto Canónico de Clase]\n"
             f"# Modulo: {module_name}\n"
             f"# Import: {canonical_import}\n\n"
-            f"{class_def_line}"
+            f"{class_signature}"
             f"{doc_part}"
             f"{skeleton_methods}"
         )
@@ -170,8 +172,8 @@ class ASTPythonSplitter:
 
         parent_chunk = CodeChunk(
             content=skeleton_content,
-            raw_code=self._slice_lines(code_lines, node.lineno, node.end_lineno or node.lineno),
-            start_line=node.lineno,
+            raw_code=self._source(code_lines, node),
+            start_line=self._first_line(node),
             end_line=node.end_lineno or node.lineno,
             metadata=parent_meta,
         )
@@ -181,16 +183,14 @@ class ASTPythonSplitter:
         # 2. Generar Chunks Hijos para cada método
         for method_node in child_method_nodes:
             method_name = f"{node.name}.{method_node.name}"
-            raw_method_code = self._slice_lines(
-                code_lines, method_node.lineno, method_node.end_lineno or method_node.lineno
-            )
+            raw_method_code = self._source(code_lines, method_node)
 
             # Inyectar contexto canónico en la cabecera del chunk del método
             injected_header = (
                 f"# [Contexto Canónico Inyectado]\n"
                 f"# Modulo: {module_name}\n"
                 f"# Import: {canonical_import}\n"
-                f"# Clase: {class_def_line}\n\n"
+                f"# Clase: {class_signature.splitlines()[-1]}\n\n"
             )
             child_content = injected_header + raw_method_code
 
@@ -220,7 +220,7 @@ class ASTPythonSplitter:
             child_chunk = CodeChunk(
                 content=child_content,
                 raw_code=raw_method_code,
-                start_line=method_node.lineno,
+                start_line=self._first_line(method_node),
                 end_line=method_node.end_lineno or method_node.lineno,
                 metadata=child_meta,
             )
@@ -246,7 +246,7 @@ class ASTPythonSplitter:
     ) -> CodeChunk:
         """Genera un chunk para una función de nivel de módulo."""
         canonical_import = self._resolver.resolve(file_path, node.name)
-        raw_code = self._slice_lines(code_lines, node.lineno, node.end_lineno or node.lineno)
+        raw_code = self._source(code_lines, node)
         injected_header = (
             f"# [Contexto Canónico Inyectado]\n"
             f"# Modulo: {module_name}\n"
@@ -280,15 +280,26 @@ class ASTPythonSplitter:
         return CodeChunk(
             content=content,
             raw_code=raw_code,
-            start_line=node.lineno,
+            start_line=self._first_line(node),
             end_line=node.end_lineno or node.lineno,
             metadata=meta,
         )
 
-    def _slice_lines(self, lines: list[str], start_line: int, end_line: int) -> str:
-        """Extrae el bloque exacto de líneas basado en índices 1-based."""
-        sliced = lines[max(0, start_line - 1) : end_line]
-        return "\n".join(sliced)
+    @staticmethod
+    def _first_line(node: Definition) -> int:
+        """Línea en la que empieza una definición, contando sus decoradores."""
+        return min([node.lineno, *(dec.lineno for dec in node.decorator_list)])
+
+    def _source(self, lines: list[str], node: Definition) -> str:
+        """Código exacto de una definición, con sus decoradores."""
+        return "\n".join(lines[self._first_line(node) - 1 : node.end_lineno])
+
+    @staticmethod
+    def _signature(node: Definition) -> str:
+        """Decoradores y cabecera completa, en una línea aunque en el fichero ocupe varias."""
+        stub = copy.copy(node)
+        stub.body = [ast.Expr(ast.Constant(...))]
+        return ast.unparse(stub).rpartition("\n")[0]
 
     def _is_deprecated(self, node: ast.AST) -> bool:
         """Detecta si la entidad tiene decoradores o advertencias de obsolescencia."""
