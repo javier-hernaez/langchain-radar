@@ -9,20 +9,8 @@ class DomainError(Exception):
         self.details = details or {}
 
 
-class WebhookValidationError(DomainError):
-    """Lanzada cuando un webhook entrante falla en la verificación HMAC SHA-256 o en formato."""
-
-
-class SecurityViolationError(DomainError):
-    """Lanzada ante la detección de credenciales o secretos prohibidos en el código/metadata."""
-
-
 class ParsingError(DomainError):
     """Lanzada cuando falla el particionado sintáctico AST o Markdown."""
-
-
-class CanonicalResolutionError(DomainError):
-    """Lanzada cuando no se puede resolver la ruta canónica de importación pública."""
 
 
 class StorageError(DomainError):

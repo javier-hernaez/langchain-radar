@@ -3,27 +3,30 @@ from datetime import datetime
 
 from src.application.splitters.ast_python import ASTPythonSplitter
 from src.application.splitters.canonical_resolver import CanonicalImportResolver
+from src.application.splitters.diff_splitter import GitDiffSplitter
 from src.application.splitters.mdx_parser import MDXParser
 from src.domain.exceptions import ParsingError
 from src.domain.models.chunk import CodeChunk, DocChunk
+from src.infrastructure.security.secret_scrubber import SecretScrubber
 
 logger = logging.getLogger(__name__)
 
 
 class SourceFileChunker:
-    """Despacha el particionado estructural (AST Python / Markdown) del contenido completo de un fichero."""
+    """Despacha el particionado estructural (AST Python / Markdown) del contenido completo de un fichero.
+
+    Reúne los particionadores de un caso de uso: comparten el mismo limpiador de secretos y lo que se va
+    sabiendo de las reexportaciones de cada `__init__.py`.
+    """
 
     SUPPORTED_SUFFIXES: tuple[str, ...] = (".py", ".md", ".mdx")
 
-    def __init__(
-        self,
-        ast_splitter: ASTPythonSplitter,
-        mdx_parser: MDXParser,
-        resolver: CanonicalImportResolver,
-    ) -> None:
-        self._ast_splitter = ast_splitter
-        self._mdx_parser = mdx_parser
-        self._resolver = resolver
+    def __init__(self) -> None:
+        scrubber = SecretScrubber()
+        self._resolver = CanonicalImportResolver()
+        self._ast_splitter = ASTPythonSplitter(resolver=self._resolver, scrubber=scrubber)
+        self._mdx_parser = MDXParser(scrubber=scrubber)
+        self.diffs = GitDiffSplitter(resolver=self._resolver, scrubber=scrubber)
 
     @classmethod
     def supports(cls, file_path: str) -> bool:

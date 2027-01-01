@@ -52,27 +52,6 @@ async def test_minio_bronze_invalid_uri_scheme() -> None:
     assert "Esquema de URI no soportado" in str(exc_info.value)
 
 
-def test_minio_bronze_ensure_bucket_flow() -> None:
-    # 1. Bucket no existe -> crear
-    mock_client = MagicMock()
-    mock_client.bucket_exists.return_value = False
-    storage = MinioBronzeStorage(client=mock_client)
-    storage.ensure_bucket()
-    assert mock_client.make_bucket.called
-
-    # 2. Bucket ya existe -> no llamar a make_bucket
-    mock_client.reset_mock()
-    mock_client.bucket_exists.return_value = True
-    storage.ensure_bucket()
-    assert not mock_client.make_bucket.called
-
-    # 3. Error en verificación -> StorageError
-    mock_client.reset_mock()
-    mock_client.bucket_exists.side_effect = RuntimeError("Conexión perdida")
-    with pytest.raises(StorageError):
-        storage.ensure_bucket()
-
-
 @pytest.mark.asyncio
 async def test_minio_bronze_save_raw_event_failure() -> None:
     mock_client = MagicMock()

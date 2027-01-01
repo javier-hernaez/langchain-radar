@@ -1,11 +1,8 @@
 import hashlib
 import hmac
-import json
 import logging
-from typing import Any
 
 from config.settings import Settings, get_settings
-from src.domain.exceptions import WebhookValidationError
 
 logger = logging.getLogger(__name__)
 
@@ -31,22 +28,3 @@ class WebhookValidator:
         return hmac.compare_digest(
             mac.hexdigest().encode("ascii"), signature_header[7:].encode("utf-8")
         )
-
-    def validate_and_parse(
-        self, payload_bytes: bytes, signature_header: str | None
-    ) -> dict[str, Any]:
-        """Verifica la firma y retorna el JSON parseado. Lanza WebhookValidationError si es inválido."""
-        if not self.verify_signature(payload_bytes, signature_header):
-            raise WebhookValidationError(
-                "Firma HMAC-SHA256 inválida o ausente en la cabecera X-Hub-Signature-256"
-            )
-
-        try:
-            data = json.loads(payload_bytes.decode("utf-8"))
-            if not isinstance(data, dict):
-                raise WebhookValidationError("El payload JSON debe ser un objeto/diccionario")
-            return data
-        except UnicodeDecodeError as e:
-            raise WebhookValidationError(f"Error de decodificación UTF-8 en el webhook: {e}") from e
-        except json.JSONDecodeError as e:
-            raise WebhookValidationError(f"Payload JSON malformado: {e}") from e

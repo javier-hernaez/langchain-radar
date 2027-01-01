@@ -8,7 +8,7 @@ from deltalake import DeltaTable, write_deltalake
 
 from config.settings import Settings, get_settings
 from src.domain.exceptions import StorageError
-from src.domain.models.chunk import ChunkMetadata, CodeChunk, DocChunk
+from src.domain.models.chunk import ChunkMetadata, CodeChunk, DocChunk, chunk_record
 from src.domain.ports.object_store import SilverStorage
 
 SILVER_SCHEMA = pa.schema(
@@ -72,37 +72,13 @@ class DeltaSilverStorage(SilverStorage):
         if not chunks:
             return self._table_uri
 
-        rows: list[dict[str, Any]] = []
-        for ch in chunks:
-            meta = ch.metadata
-            row: dict[str, Any] = {
-                "chunk_id": str(meta.chunk_id),
-                "parent_chunk_id": str(meta.parent_chunk_id) if meta.parent_chunk_id else None,
-                "file_path": meta.file_path,
-                "canonical_import": meta.canonical_import,
-                "module_name": meta.module_name,
-                "language": meta.language,
-                "entity_type": meta.entity_type,
-                "entity_name": meta.entity_name,
-                "is_parent_class": meta.is_parent_class,
-                "commit_sha": meta.commit_sha,
-                "commit_date": meta.commit_date,
-                "release_version": meta.release_version,
-                "semver_major": meta.semver_major,
-                "semver_minor": meta.semver_minor,
-                "pr_number": meta.pr_number,
-                "pr_title": meta.pr_title,
-                "author": meta.author,
-                "is_deprecated": meta.is_deprecated,
-                "breaking_change": meta.breaking_change,
-                "content_hash": meta.content_hash,
-                "content": ch.content,
-                "raw_code": ch.raw_code if isinstance(ch, CodeChunk) else None,
-                "start_line": ch.start_line,
-                "end_line": ch.end_line,
-                "header_path": list(ch.header_path) if isinstance(ch, DocChunk) else None,
+        rows = [
+            {
+                **chunk_record(chunk),
+                "header_path": list(chunk.header_path) if isinstance(chunk, DocChunk) else None,
             }
-            rows.append(row)
+            for chunk in chunks
+        ]
 
         try:
             arrow_table = pa.Table.from_pylist(rows, schema=SILVER_SCHEMA)

@@ -9,7 +9,7 @@ from qdrant_client.http.exceptions import UnexpectedResponse
 from config.settings import Settings, get_settings
 from src.domain.exceptions import VectorStoreError
 from src.domain.models.catalog import ChangeSummary, SymbolMatch
-from src.domain.models.chunk import ChunkMetadata, CodeChunk, DocChunk
+from src.domain.models.chunk import ChunkMetadata, CodeChunk, DocChunk, chunk_record
 from src.domain.models.search import SearchFilters, SearchResultItem
 from src.domain.ports.vector_store import VectorRepository
 
@@ -93,8 +93,7 @@ class QdrantVectorAdapter(VectorRepository):
 
         points: list[models.PointStruct] = []
         for i, chunk in enumerate(chunks):
-            meta = chunk.metadata
-            point_id = str(meta.chunk_id)
+            point_id = str(chunk.metadata.chunk_id)
             vector_data: dict[str, Any] = {"dense": dense_vectors[i]}
 
             if sparse_vectors and i < len(sparse_vectors):
@@ -104,33 +103,7 @@ class QdrantVectorAdapter(VectorRepository):
                         indices=s_indices, values=s_values
                     )
 
-            payload = {
-                "chunk_id": point_id,
-                "parent_chunk_id": str(meta.parent_chunk_id) if meta.parent_chunk_id else None,
-                "file_path": meta.file_path,
-                "canonical_import": meta.canonical_import,
-                "module_name": meta.module_name,
-                "language": meta.language,
-                "entity_type": meta.entity_type,
-                "entity_name": meta.entity_name,
-                "is_parent_class": meta.is_parent_class,
-                "commit_sha": meta.commit_sha,
-                "commit_date": meta.commit_date.isoformat(),
-                "release_version": meta.release_version,
-                "semver_major": meta.semver_major,
-                "semver_minor": meta.semver_minor,
-                "pr_number": meta.pr_number,
-                "pr_title": meta.pr_title,
-                "author": meta.author,
-                "is_deprecated": meta.is_deprecated,
-                "breaking_change": meta.breaking_change,
-                "content_hash": meta.content_hash,
-                "content": chunk.content,
-                "raw_code": chunk.raw_code if isinstance(chunk, CodeChunk) else None,
-                "start_line": chunk.start_line,
-                "end_line": chunk.end_line,
-            }
-
+            payload = {**chunk_record(chunk), "commit_date": chunk.metadata.commit_date.isoformat()}
             points.append(models.PointStruct(id=point_id, vector=vector_data, payload=payload))
 
         try:

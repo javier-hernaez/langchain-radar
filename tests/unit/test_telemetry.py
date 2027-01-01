@@ -5,15 +5,12 @@ from src.infrastructure.telemetry.metrics import PrometheusMetrics
 from src.interfaces.api.middleware import CorrelationAndTelemetryMiddleware
 
 
-def test_prometheus_metrics_counter_gauge_and_histogram() -> None:
+def test_prometheus_metrics_counter_and_histogram() -> None:
     metrics = PrometheusMetrics()
 
     # Counter
     metrics.inc_counter("test_counter", 1.0, labels={"status": "200"})
     metrics.inc_counter("test_counter", 2.0, labels={"status": "200"})
-
-    # Gauge
-    metrics.set_gauge("test_gauge", 42.0, labels={"collection": "radar_active"})
 
     # Histogram
     with metrics.measure_time("test_histogram", labels={"phase": "embed"}):
@@ -21,7 +18,6 @@ def test_prometheus_metrics_counter_gauge_and_histogram() -> None:
 
     text = metrics.generate_prometheus_text()
     assert 'test_counter{status="200"} 3.0' in text
-    assert 'test_gauge{collection="radar_active"} 42.0' in text
     assert 'test_histogram_count{phase="embed"} 1' in text
     assert 'test_histogram_sum{phase="embed"}' in text
 

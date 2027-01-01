@@ -10,8 +10,6 @@ class CanonicalImportResolver:
     """Resuelve la ruta canónica idiomática de importación pública para cualquier entidad Python."""
 
     def __init__(self) -> None:
-        # Mapeo: (modulo_normalizado, symbol_name) -> canonical_import_statement
-        self._symbol_reexports: dict[tuple[str, str], str] = {}
         # Mapeo: paquete_directorio -> set de símbolos públicos expuestos en __all__
         self._package_exports: dict[str, dict[str, str]] = {}
 

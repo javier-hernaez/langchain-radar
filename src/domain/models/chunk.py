@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -72,3 +72,17 @@ class DocChunk(BaseModel):
     start_line: int = Field(ge=1)
     end_line: int = Field(ge=1)
     metadata: ChunkMetadata = Field(description="Metadatos tipados del chunk")
+
+
+def chunk_record(chunk: CodeChunk | DocChunk) -> dict[str, Any]:
+    """El fragmento en una sola fila, con los mismos campos en Delta Lake y en Qdrant."""
+    meta = chunk.metadata
+    return {
+        **meta.model_dump(),
+        "chunk_id": str(meta.chunk_id),
+        "parent_chunk_id": str(meta.parent_chunk_id) if meta.parent_chunk_id else None,
+        "content": chunk.content,
+        "raw_code": chunk.raw_code if isinstance(chunk, CodeChunk) else None,
+        "start_line": chunk.start_line,
+        "end_line": chunk.end_line,
+    }

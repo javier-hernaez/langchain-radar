@@ -5,7 +5,7 @@ from src.domain.models.catalog import (
     SymbolResponse,
 )
 from src.domain.models.chunk import ChunkMetadata, CodeChunk, DocChunk
-from src.domain.models.events import CommitFileChange, GitHubWebhookEvent, PRMergedPayload
+from src.domain.models.events import CommitFileChange, PRMergedPayload
 from src.domain.models.search import (
     SearchFilters,
     SearchQuery,
@@ -22,7 +22,6 @@ __all__ = [
     "CodeChunk",
     "DocChunk",
     "CommitFileChange",
-    "GitHubWebhookEvent",
     "PRMergedPayload",
     "SearchFilters",
     "SearchQuery",

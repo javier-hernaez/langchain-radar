@@ -5,10 +5,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 from config.settings import Settings, get_settings
-from src.application.splitters.ast_python import ASTPythonSplitter
-from src.application.splitters.canonical_resolver import CanonicalImportResolver
-from src.application.splitters.diff_splitter import GitDiffSplitter
-from src.application.splitters.mdx_parser import MDXParser
 from src.application.splitters.source_chunker import SourceFileChunker
 from src.domain.models.chunk import CodeChunk, DocChunk
 from src.domain.models.events import CommitFileChange, is_breaking_pr, split_renames
@@ -19,8 +15,7 @@ from src.domain.ports.object_store import SilverStorage
 from src.domain.ports.source_host import SourceCodeHost
 from src.domain.ports.state_store import StateStore
 from src.domain.ports.vector_store import VectorRepository
-from src.infrastructure.github.shallow_git import ShallowGitEngine
-from src.infrastructure.security.secret_scrubber import SecretScrubber
+from src.infrastructure.github.exclusions import is_excluded_file
 
 logger = logging.getLogger(__name__)
 
@@ -43,12 +38,6 @@ class IngestEventUseCase:
         vector_repo: VectorRepository,
         embedding_engine: EmbeddingEngine,
         event_queue: EventQueue | None = None,
-        shallow_git: ShallowGitEngine | None = None,
-        ast_splitter: ASTPythonSplitter | None = None,
-        mdx_parser: MDXParser | None = None,
-        diff_splitter: GitDiffSplitter | None = None,
-        resolver: CanonicalImportResolver | None = None,
-        scrubber: SecretScrubber | None = None,
         state_store: StateStore | None = None,
         settings: Settings | None = None,
         source_host: SourceCodeHost | None = None,
@@ -60,17 +49,7 @@ class IngestEventUseCase:
         self._state_store = state_store
         # Sin source_host solo se indexan los hunks de diff presentes en el payload
         self._source_host = source_host
-        self._shallow_git = shallow_git or ShallowGitEngine()
-        self._scrubber = scrubber or SecretScrubber()
-        self._resolver = resolver or CanonicalImportResolver()
-        self._ast_splitter = ast_splitter or ASTPythonSplitter(
-            resolver=self._resolver, scrubber=self._scrubber
-        )
-        self._mdx_parser = mdx_parser or MDXParser(scrubber=self._scrubber)
-        self._diff_splitter = diff_splitter or GitDiffSplitter(
-            resolver=self._resolver, scrubber=self._scrubber
-        )
-        self._chunker = SourceFileChunker(self._ast_splitter, self._mdx_parser, self._resolver)
+        self._chunker = SourceFileChunker()
         self._settings = settings or get_settings()
 
     def _foreign_repository(self, event_data: dict[str, Any]) -> str | None:
@@ -189,7 +168,7 @@ class IngestEventUseCase:
             for file_change in split_renames(files):
                 file_path = file_change.file_path
 
-                if self._shallow_git.is_excluded_file(file_path):
+                if is_excluded_file(file_path):
                     continue
 
                 if not any(file_path.startswith(prefix) for prefix in target_prefixes):
@@ -230,7 +209,7 @@ class IngestEventUseCase:
                 # 3. Particionado de Diff Semántico (Hunks), también el de un fichero borrado
                 if file_change.patch:
                     chunks_to_persist.extend(
-                        self._diff_splitter.parse_patch_hunks(
+                        self._chunker.diffs.parse_patch_hunks(
                             file_path=file_path,
                             patch_content=file_change.patch,
                             commit_sha=merge_sha,
