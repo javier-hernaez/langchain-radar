@@ -1,6 +1,7 @@
 import asyncio
 import hmac
 import logging
+from collections.abc import Awaitable
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
@@ -20,6 +21,9 @@ from src.interfaces.api.v1.search import get_embedding_engine
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1", tags=["Ops & Governance"])
+
+# Lo que se espera a cada servicio antes de darlo por caído
+_PROBE_SECONDS = 2.0
 
 _vector_repo: VectorRepository | None = None
 _state_store: StateStore | None = None
@@ -162,22 +166,40 @@ def verify_admin_token(
         )
 
 
+async def _probe(name: str, call: Awaitable[object]) -> str:
+    """Resultado de una consulta mínima a un servicio."""
+    try:
+        await asyncio.wait_for(call, _PROBE_SECONDS)
+    except (DomainError, TimeoutError) as e:
+        logger.warning("%s no contesta: %s", name, e or type(e).__name__)
+        return "unavailable"
+    return "healthy"
+
+
 @router.get(
     "/health",
     response_model=HealthResponse,
-    summary="Healthcheck y Readiness Probes",
-    description="Verifica el estado operativo del servicio y sus componentes de infraestructura.",
+    summary="Estado de la API y de los servicios que necesita",
+    description=(
+        "Responde 200 siempre que la API esté en marcha. `status` vale `degraded` si no contesta Qdrant o "
+        "Redis, y `components` dice cuál."
+    ),
 )
-async def check_health() -> HealthResponse:
-    """Verifica estado de salud básico."""
-    now = datetime.now(UTC)
-    components = {
-        "api": "healthy",
-        "embedder": "healthy",
-    }
+async def check_health(
+    settings: Annotated[Settings, Depends(get_settings)],
+    state_store: Annotated[StateStore, Depends(get_state_store)],
+    vector_repo: Annotated[VectorRepository, Depends(get_vector_repo)],
+) -> HealthResponse:
+    """Pregunta a Qdrant y a Redis, sin esperar mucho por ninguno."""
+    qdrant, redis = await asyncio.gather(
+        _probe("qdrant", vector_repo.resolve_collection(settings.qdrant_collection_active)),
+        _probe("redis", state_store.get_processed_pr_count()),
+    )
+    components = {"api": "healthy", "qdrant": qdrant, "redis": redis}
+    healthy = all(state == "healthy" for state in components.values())
     return HealthResponse(
-        status="healthy",
-        timestamp=now,
+        status="healthy" if healthy else "degraded",
+        timestamp=datetime.now(UTC),
         components=components,
     )
 
@@ -198,10 +220,14 @@ async def get_sync_status(
     total_prs = 0
 
     try:
-        cp = await state_store.get_checkpoint(
-            "backfill_cursor"
-        ) or await state_store.get_checkpoint("stream_consumer")
-        if cp:
+        # Avanzan por separado la carga del histórico y los avisos de GitHub: cuenta lo último de los dos
+        checkpoints = [
+            cp
+            for name in ("backfill_cursor", "stream_consumer")
+            if (cp := await state_store.get_checkpoint(name))
+        ]
+        if checkpoints:
+            cp = max(checkpoints, key=lambda c: c.last_synced_at)
             last_commit_sha = cp.last_commit_sha
             last_synced_at = cp.last_synced_at
         total_prs = await state_store.get_processed_pr_count()
@@ -264,7 +290,7 @@ async def trigger_reindex(
     "/metrics",
     response_class=PlainTextResponse,
     summary="Métricas operativas de Prometheus",
-    description="Expone contadores, gauges y tiempos del pipeline para Prometheus.",
+    description="Expone contadores y tiempos del pipeline para Prometheus.",
 )
 async def get_prometheus_metrics() -> PlainTextResponse:
     """Expone métricas en formato estándar de Prometheus."""
