@@ -95,3 +95,53 @@ def old_function():
 
     assert len(chunks) == 1
     assert chunks[0].metadata.is_deprecated is True
+
+
+def test_ast_splitter_keeps_whole_signatures_and_decorators() -> None:
+    code = """
+@beta()
+class Tool(
+    Runnable[str, Any],
+    Generic[T],
+):
+    @property
+    def name(self) -> str: return "x"
+
+    @classmethod
+    async def create(
+        cls,
+        func: Callable[..., Any],  # lo que ejecuta
+        *,
+        return_direct: bool = False,
+    ) -> "Tool":
+        return cls()
+
+
+@tool
+@retry(times=3)
+def search(
+    query: str,
+) -> str:
+    return query
+"""
+    parent, name, create, search = ASTPythonSplitter().split_file(
+        file_path="libs/core/langchain_core/tools.py", source_code=code, commit_sha="a" * 40
+    )
+
+    assert "@beta()\nclass Tool(Runnable[str, Any], Generic[T]):" in parent.content
+    assert "    @property\n    def name(self) -> str: ..." in parent.content
+    assert (
+        "    @classmethod\n    async def create(cls, func: Callable[..., Any], *, "
+        in parent.content
+    )
+    assert "return_direct: bool=False) -> 'Tool': ..." in parent.content
+    assert parent.raw_code.startswith("@beta()\nclass Tool(")
+    assert parent.start_line == 2
+
+    assert name.raw_code == '    @property\n    def name(self) -> str: return "x"'
+    assert "# Clase: class Tool(Runnable[str, Any], Generic[T]):\n" in create.content
+    assert create.raw_code.startswith("    @classmethod\n    async def create(")
+    assert create.start_line == 10
+
+    assert search.raw_code.startswith("@tool\n@retry(times=3)\ndef search(")
+    assert search.start_line == 20

@@ -15,9 +15,6 @@ class PrometheusMetrics:
         self._counters: dict[str, dict[tuple[tuple[str, str], ...], float]] = defaultdict(
             lambda: defaultdict(float)
         )
-        self._gauges: dict[str, dict[tuple[tuple[str, str], ...], float]] = defaultdict(
-            lambda: defaultdict(float)
-        )
         # Solo se acumulan (count, sum): guardar cada observación crecería sin límite
         self._summaries: dict[str, dict[tuple[tuple[str, str], ...], list[float]]] = defaultdict(
             lambda: defaultdict(lambda: [0.0, 0.0])
@@ -51,11 +48,6 @@ class PrometheusMetrics:
         with self._lock:
             self._counters[name][key] += value
 
-    def set_gauge(self, name: str, value: float, labels: dict[str, str] | None = None) -> None:
-        key = self._labels_to_key(labels)
-        with self._lock:
-            self._gauges[name][key] = value
-
     def observe_histogram(
         self, name: str, value: float, labels: dict[str, str] | None = None
     ) -> None:
@@ -84,18 +76,6 @@ class PrometheusMetrics:
                 desc = self._descriptions.get(name, f"Counter {name}")
                 lines.append(f"# HELP {name} {desc}")
                 lines.append(f"# TYPE {name} counter")
-                for labels_tuple, val in sorted(labeled_data.items()):
-                    if labels_tuple:
-                        lbl_str = ",".join(f'{k}="{v}"' for k, v in labels_tuple)
-                        lines.append(f"{name}{{{lbl_str}}} {val}")
-                    else:
-                        lines.append(f"{name} {val}")
-
-            # Gauges
-            for name, labeled_data in sorted(self._gauges.items()):
-                desc = self._descriptions.get(name, f"Gauge {name}")
-                lines.append(f"# HELP {name} {desc}")
-                lines.append(f"# TYPE {name} gauge")
                 for labels_tuple, val in sorted(labeled_data.items()):
                     if labels_tuple:
                         lbl_str = ",".join(f'{k}="{v}"' for k, v in labels_tuple)

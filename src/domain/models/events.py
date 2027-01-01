@@ -68,21 +68,3 @@ class PRMergedPayload(BaseModel):
     files_changed: tuple[CommitFileChange, ...] = Field(
         default=(), description="Lista inmutable de archivos modificados"
     )
-
-
-class GitHubWebhookEvent(BaseModel):
-    """Evento crudo recibido a través de la API de Webhooks de GitHub."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    event_id: str = Field(description="Identificador único del delivery (X-GitHub-Delivery)")
-    event_type: str = Field(description="Tipo de evento (X-GitHub-Event), ej. pull_request")
-    action: str = Field(description="Acción del evento, ej. closed")
-    repository_full_name: str = Field(
-        description="Nombre completo del repo, ej. langchain-ai/langchain"
-    )
-    received_at: datetime = Field(description="Timestamp de recepción en la plataforma")
-    raw_payload: str = Field(description="Payload JSON crudo para auditoría e ingesta Bronze")
-    pr_data: PRMergedPayload | None = Field(
-        default=None, description="Payload estructurado de PR si aplica y fue fusionado"
-    )

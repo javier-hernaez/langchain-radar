@@ -26,17 +26,6 @@ class MinioBronzeStorage(BronzeStorage):
                 secure=self._settings.minio_secure,
             )
 
-    def ensure_bucket(self) -> None:
-        """Crea el bucket bronze si no existe."""
-        try:
-            if not self._client.bucket_exists(self._bucket):
-                self._client.make_bucket(self._bucket)
-        except Exception as e:
-            raise StorageError(
-                f"Fallo al verificar o crear el bucket '{self._bucket}': {e}",
-                {"bucket": self._bucket},
-            ) from e
-
     async def save_raw_event(
         self, event_id: str, year: int, month: int, day: int, raw_payload: str
     ) -> str:

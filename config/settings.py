@@ -84,7 +84,6 @@ class Settings(BaseSettings):
     # Qdrant Vector DB (Gold)
     qdrant_host: str = Field(default="localhost", alias="QDRANT_HOST")
     qdrant_port: int = Field(default=6333, alias="QDRANT_PORT", ge=1, le=65535)
-    qdrant_grpc_port: int = Field(default=6334, alias="QDRANT_GRPC_PORT", ge=1, le=65535)
     qdrant_api_key: str | None = Field(default=None, alias="QDRANT_API_KEY")
     # Sin definir, se usa HTTPS si hay clave
     qdrant_https: bool | None = Field(default=None, alias="QDRANT_HTTPS")
@@ -102,7 +101,6 @@ class Settings(BaseSettings):
     sparse_model_name: str = Field(default="Qdrant/bm25", alias="SPARSE_MODEL_NAME")
     reranker_model_name: str = Field(default="BAAI/bge-reranker-base", alias="RERANKER_MODEL_NAME")
     embedding_batch_size: int = Field(default=64, alias="EMBEDDING_BATCH_SIZE", gt=0, le=512)
-    embedding_device: str = Field(default="cpu", alias="EMBEDDING_DEVICE")
 
     @field_validator("secret_key", "github_webhook_secret")
     @classmethod
